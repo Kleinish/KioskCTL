@@ -2,12 +2,12 @@ name: CI
 on: [push, pull_request]
 jobs:
   rust:
-    runs-on: ubuntu-latest
+    runs-on: rust
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: https://github.com/dtolnay/rust-toolchain@stable
         with: { toolchain: '1.88.0', components: 'rustfmt, clippy' }
-      - uses: Swatinem/rust-cache@v2
+      - uses: https://github.com/Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all-targets
