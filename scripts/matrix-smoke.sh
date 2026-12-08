@@ -23,10 +23,6 @@ if command -v systemctl >/dev/null 2>&1; then
   systemctl status getty@tty1.service --no-pager -l 2>&1 | tail -40 || true
   echo '-- kiosk session journal --'
   journalctl -t kioskctl-session -n 40 --no-pager -o cat 2>&1 || true
-elif command -v rc-service >/dev/null 2>&1; then
-  rc-service kioskctl-browser status 2>&1 || true
-  echo '-- kiosk browser log --'
-  tail -40 /var/log/kioskctl-browser.log 2>/dev/null || true
 fi
 echo
 echo '-- wayland sockets --'

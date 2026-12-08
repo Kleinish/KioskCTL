@@ -11,7 +11,7 @@
 - MQTT and Home Assistant discovery
 - Digital Signage and Immich screensavers
 - Third-party plugins through a language-neutral JSON protocol
-- systemd and OpenRC packaging, diagnostics, and upgrade rollback
+- systemd packaging, diagnostics, and upgrade rollback
 
 ## Install or upgrade
 

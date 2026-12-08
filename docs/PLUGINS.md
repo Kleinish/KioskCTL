@@ -163,8 +163,6 @@ sudoedit /etc/kioskctl/config.yaml
 sudo systemctl restart kioskctl-agent
 ```
 
-On Alpine, use `sudo rc-service kioskctl-agent restart`.
-
 ```bash
 curl -H 'X-API-Key: YOUR_TOKEN' http://127.0.0.1:2324/api/plugins
 

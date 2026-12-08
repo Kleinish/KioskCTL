@@ -491,27 +491,17 @@ async fn kiosk_disable(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Re
     }
     let _ = fs::remove_file(system::enabled_marker(&c));
     drop(c);
-    let result = if which("systemctl") {
-        system::command("systemctl", &["stop", "kioskctl-browser.service"]).await
-    } else {
-        system::command("rc-service", &["kioskctl-browser", "stop"]).await
-    };
-    match result {
+    match system::command("systemctl", &["stop", "kioskctl-browser.service"]).await {
         Ok(_) => Json(json!({"ok":true})).into_response(),
         Err(e) => bad(e),
     }
 }
 async fn restart_browser() -> Result<()> {
-    if which("systemctl") {
-        system::command(
-            "systemctl",
-            &["enable", "--now", "kioskctl-browser.service"],
-        )
-        .await?;
-    } else {
-        system::command("rc-update", &["add", "kioskctl-browser", "default"]).await?;
-        system::command("rc-service", &["kioskctl-browser", "restart"]).await?;
-    }
+    system::command(
+        "systemctl",
+        &["enable", "--now", "kioskctl-browser.service"],
+    )
+    .await?;
     Ok(())
 }
 async fn status(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -647,11 +637,6 @@ async fn shutdown(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Respons
         Ok(_) => Json(json!({"ok":true})).into_response(),
         Err(e) => bad(e),
     }
-}
-fn which(n: &str) -> bool {
-    std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).any(|d| d.join(n).exists()))
-        .unwrap_or(false)
 }
 async fn plugins(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let c = s.config.read().await;

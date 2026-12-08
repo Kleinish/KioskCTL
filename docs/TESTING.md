@@ -29,13 +29,6 @@ the management UI:
 
 ```sh
 sudo systemctl --no-pager --full status kioskctl-agent kioskctl-browser
-curl -i http://127.0.0.1:2324/api/health
-```
-
-On Alpine, use `rc-service kioskctl-agent status` and
-`rc-service kioskctl-browser status` instead. If the browser service fails,
-capture its complete service log; do not treat an unavailable screenshot as an
-API-token failure.
 
 WIP9 sends Enter as a Chromium `keyDown` event with carriage-return text. Test
 it after clicking a harmless, focused form field; Tab and Backspace already
@@ -55,13 +48,11 @@ power or audio remains unavailable, use the Diagnostics panel: its
 `wayland-output` and `audio` rows are the information needed to select the
 next provider fix.
 
-WIP15 invokes the systemd browser-session script through `/bin/sh`. This
-avoids Fedora `203/EXEC` failures caused by direct execution policy or mount
-labels while preserving the same session script and arguments.
+WIP15 invokes the systemd browser-session script through `/bin/sh`. This preserves the same session script and arguments.
 
 ## What this test build proves
 
-- The Rust binary builds and the service starts on Fedora, Debian, and Alpine.
+- The Rust binary builds and the service starts on Arch Linux.
 - Configuration migration and token-gated health/status endpoints work.
 - The v0.5-derived web client can display the compatibility status document
   and identifies the running Rust agent as v0.6.0.

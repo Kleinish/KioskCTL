@@ -34,7 +34,7 @@ pub async fn runtime_dir(c: &Value) -> String {
         candidates.push(format!("/run/user/{id}"))
     }
     candidates.extend(["/run/kioskctl-user".into(), "/run/kioskctl".into()]);
-    // A D-Bus socket alone does not prove this is the Cage session.  Fedora
+    // A D-Bus socket alone does not prove this is the Cage session.
     // may create /run/user/<uid>/bus for the service account even though Cage
     // owns its Wayland socket in /run/kioskctl-user.  Prefer a live Wayland
     // socket so control commands target the actual kiosk compositor.
@@ -52,11 +52,6 @@ pub async fn runtime_dir(c: &Value) -> String {
                 .unwrap_or(false)
         })
         .cloned()
-        .or_else(|| {
-            candidates
-                .into_iter()
-                .find(|d| Path::new(d).join("bus").exists())
-        })
         .unwrap_or_else(|| "/run/kioskctl-user".into())
 }
 fn display(c: &Value, dir: &str) -> String {
@@ -90,9 +85,6 @@ async fn user_command(c: &Value, program: &str, args: &[String]) -> Result<Strin
     cmd.args(["-u", user, "--", "env"])
         .arg(format!("XDG_RUNTIME_DIR={dir}"))
         .arg(format!("WAYLAND_DISPLAY={wayland}"));
-    if Path::new(&dir).join("bus").exists() {
-        cmd.arg(format!("DBUS_SESSION_BUS_ADDRESS=unix:path={dir}/bus"));
-    }
     cmd.arg(program).args(args).stdin(Stdio::null());
     let out = cmd
         .output()
