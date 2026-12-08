@@ -25,21 +25,21 @@ The single full-screen program a **Kiosk** displays, either a **Browser** or a *
 _Avoid_: App, payload, workload
 
 **Browser**:
-The default **Kiosk Application**: Chromium, which the **Operator** can navigate and control remotely.
+The default **Kiosk Application**: Chromium.
 _Avoid_: Chromium kiosk, web mode
 
 **Launcher App**:
-A local graphical program that runs as the **Kiosk Application** instead of the **Browser**.
+A local graphical program used as the **Kiosk Application** in place of the **Browser**.
 _Avoid_: Native app, local app
 
 **Input Suppression**:
-Disabling touch, pointer and touchpad input at the compositor level so it cannot reach the **Kiosk Application**.
+The state of touch, pointer and touchpad input being disabled at the compositor level.
 _Avoid_: Input lock, input block, input disable
 
 ### Idle behaviour
 
 **Idle Policy**:
-The rules for dimming, turning off the panel, and waking the **Kiosk** when it is not in use.
+The set of rules governing the **Kiosk**'s behaviour when it is not in use: dimming, panel power, and waking.
 _Avoid_: Power saving, sleep
 
 **Screensaver**:
@@ -47,7 +47,7 @@ Whatever the **Kiosk** shows while idle, supplied by a **Slideshow** or a **Plug
 _Avoid_: Idle screen
 
 **Slideshow**:
-The **Screensaver** that cycles through local images.
+The **Screensaver** consisting of a sequence of local images.
 _Avoid_: Image screensaver, gallery
 
 ### Plugins
@@ -61,7 +61,7 @@ A **Plugin** shipped inside the **Agent**: Home Assistant, Digital Signage, or I
 _Avoid_: Native plugin, core plugin
 
 **External Plugin**:
-A **Plugin** installed as a separate executable that the **Agent** runs on request, described by a **Manifest**.
+A **Plugin** installed as a separate executable and described by a **Manifest**.
 _Avoid_: Third-party plugin, custom plugin
 
 **Manifest**:
@@ -86,9 +86,9 @@ The bearer token that authenticates the **Operator** to the **Management API** a
 _Avoid_: API key, password
 
 **Management API**:
-The authenticated HTTP interface through which the **Operator** controls the **Agent**.
+The authenticated HTTP interface of the **Agent**.
 _Avoid_: Admin API, REST API
 
 **Management UI**:
-The web dashboard the **Operator** uses, which drives the **Management API**.
+The web dashboard for the **Management API**.
 _Avoid_: Dashboard, admin panel, web UI
