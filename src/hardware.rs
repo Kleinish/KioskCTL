@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use std::{fs, path::Path, process::Stdio};
+use std::{fs, process::Stdio};
 use tokio::process::Command;
 
 fn has(program: &str) -> bool {
