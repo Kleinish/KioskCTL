@@ -32,11 +32,10 @@ class HotfixRegressionTests(unittest.TestCase):
         self.assertIn('version = "0.5.2"', (root / "pyproject.toml").read_text())
         self.assertIn('v0.5.2', (root / "kioskctl/static/index.html").read_text())
 
-    def test_fedora_dropin_install_does_not_use_copy2(self):
+    def test_dropin_install_does_not_use_copy2(self):
         text = Path(__file__).parents[1].joinpath("kioskctl/session.py").read_text()
         self.assertIn("_install_systemd_override", text)
         self.assertNotIn("shutil.copy2(TEMPLATE_PATH, OVERRIDE_PATH)", text)
-        self.assertIn("restorecon", text)
 
     def test_systemd_getty_reload_is_verified(self):
         text = Path(__file__).parents[1].joinpath("kioskctl/session.py").read_text()

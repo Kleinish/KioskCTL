@@ -1,6 +1,6 @@
-# Installation
+# Installation — Arch Linux
 
-Supported systems are Linux x86_64/aarch64 with systemd or OpenRC. Rust 1.88+, a C compiler, and standard development headers are needed to build. Chromium, Cage (or another compositor), `wlr-randr`, `curl`, udev, and PipeWire/PulseAudio tools support runtime features.
+Supported system is Linux x86_64/aarch64 with systemd. Rust 1.88+, a C compiler, and standard development headers are needed to build. Chromium, Cage (or another compositor), `wlr-randr`, `curl`, udev, and PipeWire/PulseAudio tools support runtime features.
 
 ```bash
 cargo test
@@ -21,15 +21,7 @@ service. The installer adds `kioskctl` to any existing `seat`, `video`,
 `render`, `input`, and `audio` groups.
 
 ```bash
-# Debian/Ubuntu
-sudo apt install seatd
-sudo systemctl enable --now seatd
-
-# Fedora
-sudo dnf install seatd
-sudo systemctl enable --now seatd
-
-# Arch
+# Arch Linux
 sudo pacman -S seatd
 sudo systemctl enable --now seatd
 ```

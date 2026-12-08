@@ -1,6 +1,6 @@
 # V0.3 multi-exec hardware test matrix
 
-The goal is to run the **same command sequence** on Ubuntu, Debian, Arch, Fedora, and Alpine and collect comparable JSON.
+The goal is to run the same command sequence on Arch and collect comparable JSON.
 
 ## Install / upgrade all hosts
 
@@ -89,4 +89,4 @@ temperature_sensors[].score
 checks[]
 ```
 
-If one platform behaves differently, send the JSON from that host plus one known-good host. That gives a provider-level comparison without requiring a different command set.
+If one platform behaves differently, send the JSON from that host plus one known-good host.
