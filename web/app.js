@@ -289,7 +289,7 @@ function updateRefreshOptions(selected, modeValue, wanted='auto') {
 async function refreshStatus() {
   try {
     const s = await api('status'); lastStatus=s;
-    $('appVersion').textContent=`v${s.version || s.app?.version || '0.6.0'}`;
+    $('appVersion').textContent=`v${s.version || s.app?.version || '0.6.20'}`;
     $('authCard').classList.add('hidden'); $('dashboard').classList.remove('hidden'); $('sideNav').classList.remove('hidden');
 
     // Render each area independently. One unexpected/missing field must never
