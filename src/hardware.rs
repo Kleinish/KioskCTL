@@ -21,7 +21,7 @@ pub async fn runtime_dir(c: &Value) -> String {
     let user = c
         .pointer("/system/kiosk_user")
         .and_then(Value::as_str)
-        .unwrap_or("kioskctl");
+        .unwrap_or("kiosk");
     let mut candidates = Vec::new();
     let configured = c
         .pointer("/system/runtime_dir")
@@ -78,7 +78,7 @@ async fn user_command(c: &Value, program: &str, args: &[String]) -> Result<Strin
     let user = c
         .pointer("/system/kiosk_user")
         .and_then(Value::as_str)
-        .unwrap_or("kioskctl");
+        .unwrap_or("kiosk");
     let dir = runtime_dir(c).await;
     let wayland = display(c, &dir);
     let mut cmd = Command::new("runuser");

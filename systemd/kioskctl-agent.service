@@ -1,22 +1,18 @@
 [Unit]
 Description=kioskctl management agent
-After=network-online.target
-Wants=network-online.target
+After=network.target
 
 [Service]
-Type=simple
+Type=exec
 User=root
-Group=kioskctl
+Group=kiosk
+RuntimeDirectory=kioskctl
 ExecStart=/usr/local/bin/kioskctl --config /etc/kioskctl/config.yaml serve
 Restart=on-failure
-RestartSec=3
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
-RuntimeDirectory=kioskctl
-RuntimeDirectoryMode=0750
+RestartSec=5
+RuntimeDirectoryMode=0755
 ReadWritePaths=/etc/kioskctl /var/lib/kioskctl /run/kioskctl
+SyslogIdentifier=kioskctl-agent
 
 [Install]
 WantedBy=multi-user.target
