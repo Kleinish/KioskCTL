@@ -75,6 +75,24 @@ _Avoid_: Scope, privilege
 The **Operator**'s approval, recorded in configuration, of a **Permission** for a **Plugin**. A **Plugin** cannot start without a **Grant** for every **Permission** it requests.
 _Avoid_: Allow, authorization
 
+### Accounts and installation
+
+**Kiosk Account**:
+The unprivileged `kiosk` system user and group that runs the **Session** and owns kiosk-written state.
+_Avoid_: Kiosk user, service account
+
+**Legacy Account**:
+The retired `kioskctl` system user and group, renamed to the **Kiosk Account** when the installer finds it.
+_Avoid_: Old user
+
+**Fresh Install**:
+Running the installer on a machine that has neither account. It leaves the **Browser** inactive unless `--activate` is given.
+_Avoid_: New install, first run
+
+**Upgrade**:
+Running the installer on a machine that already has a **Kiosk Account** or **Legacy Account**, with a changed binary, assets or units. A rerun with unchanged inputs is not an **Upgrade**.
+_Avoid_: Reinstall, update
+
 ### Management
 
 **Operator**:
