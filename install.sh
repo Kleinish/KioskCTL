@@ -29,6 +29,10 @@ else
   if id kioskctl >/dev/null 2>&1; then
     echo "Found existing 'kioskctl' account — migrating to 'kiosk'."
 
+    # Stop KioskCTL units before renaming (spec requirement)
+    echo "Stopping KioskCTL units before migration…"
+    systemctl stop kioskctl-agent.service kioskctl-browser.service 2>/dev/null || true
+
     # Capture numeric IDs before renaming (avoids lookup failures post-rename)
     OLD_UID="$(id -u kioskctl)"
     OLD_GID="$(getent group kioskctl | cut -d: -f3)"
@@ -41,6 +45,10 @@ else
     chown -R "${OLD_UID}:${OLD_GID}" /var/lib/kiosk
     # Update shell to a real shell for systemd interactive session
     usermod -s /usr/sbin/nologin kiosk
+
+    # Restart units after rename
+    systemctl daemon-reload
+    systemctl start kioskctl-agent.service kioskctl-browser.service 2>/dev/null || true
 
     echo "Migration complete: kioskctl → kiosk (uid=${OLD_UID}, gid=${OLD_GID})"
   else

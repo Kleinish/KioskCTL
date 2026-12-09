@@ -3,7 +3,7 @@ Description=kioskctl graphical browser session
 After=kioskctl-agent.service seatd.service
 
 [Service]
-Type=exec
+Type=simple
 User=kiosk
 RuntimeDirectory=kioskctl-user
 ExecStartPre=/bin/bash -c 'mkdir -p /run/kioskctl-user && chown kiosk:kiosk /run/kioskctl-user'
