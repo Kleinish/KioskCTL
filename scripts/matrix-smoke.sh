@@ -26,7 +26,7 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 echo
 echo '-- wayland sockets --'
-uid="$(id -u kioskctl 2>/dev/null || true)"
+uid="$(id -u kiosk 2>/dev/null || true)"
 for d in "/run/user/${uid}" /run/kioskctl-user /run/kioskctl; do
   [[ -d "$d" ]] || continue
   printf '%s: ' "$d"

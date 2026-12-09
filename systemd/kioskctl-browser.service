@@ -1,15 +1,15 @@
 [Unit]
 Description=kioskctl graphical browser session
 After=kioskctl-agent.service seatd.service
-Wants=seatd.service
+
 [Service]
-User=kioskctl
+Type=simple
+User=kiosk
 RuntimeDirectory=kioskctl-user
-RuntimeDirectoryMode=0700
+ExecStartPre=/bin/bash -c 'mkdir -p /run/kioskctl-user && chown kiosk:kiosk /run/kioskctl-user'
 Environment=XDG_RUNTIME_DIR=/run/kioskctl-user
-Environment=LIBSEAT_BACKEND=seatd
 Environment=KIOSKCTL_CONFIG=/etc/kioskctl/config.yaml
 ExecStart=/bin/sh /opt/kioskctl/scripts/kioskctl-session
-Restart=on-failure
+
 [Install]
-WantedBy=graphical.target
+WantedBy=multi-user.target

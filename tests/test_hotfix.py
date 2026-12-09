@@ -7,10 +7,10 @@ from kioskctl.diagnostics import _systemd_session
 
 class HotfixRegressionTests(unittest.TestCase):
     def test_systemd_session_prefers_seat(self):
-        cfg = {"system": {"kiosk_user": "kioskctl"}}
+        cfg = {"system": {"kiosk_user": "kiosk"}}
         sessions = [
-            {"session":"1","uid":"1001","user":"kioskctl","seat":"-","leader":"10","class":"manager","tty":"-"},
-            {"session":"2","uid":"1001","user":"kioskctl","seat":"seat0","leader":"20","class":"user","tty":"tty1"},
+            {"session":"1","uid":"1001","user":"kiosk","seat":"-","leader":"10","class":"manager","tty":"-"},
+            {"session":"2","uid":"1001","user":"kiosk","seat":"seat0","leader":"20","class":"user","tty":"tty1"},
         ]
         with patch("kioskctl.diagnostics._systemd_sessions", return_value=sessions):
             self.assertEqual(_systemd_session(cfg)["seat"], "seat0")

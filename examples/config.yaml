@@ -36,7 +36,7 @@ admin:
     enabled: true
     token: CHANGE_ME
 system:
-  kiosk_user: kioskctl
+  kiosk_user: kiosk
   session_service: getty@tty1.service
   tty: tty1
   runtime_dir: auto

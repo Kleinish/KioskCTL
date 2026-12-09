@@ -5,6 +5,8 @@
 - Added `launcher` configuration for running a native/local graphical application in the kiosk session instead of Chromium.
 - Removed an unused `uuid` dependency so Rust 1.88 builds do not resolve a newer unsupported release.
 - Applied saved display transform and scale through `wlr-randr` when using the Display & Input settings.
+- **Breaking:** Renamed the dedicated system account from `kioskctl` to `kiosk` (user, group, home `/var/lib/kiosk`). The `kioskctl` binary, systemd unit names (`kioskctl-agent`, `kioskctl-browser`), config path (`/etc/kioskctl`), and doctor check ID (`kiosk-user`) are unchanged.
+  - See `docs/archive/releases/MIGRATION-kioskctl-to-kiosk.md` for the migration procedure.
 
 ## 0.6.0 — release candidate worktree
 

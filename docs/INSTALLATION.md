@@ -10,14 +10,14 @@ sudo ./install.sh
 
 To install a CI-built binary: `KIOSKCTL_BINARY=/path/to/kioskctl sudo -E ./install.sh`.
 
-The installer creates the `kioskctl` account/group, program/data/config directories, services, and `/usr/local/bin/kioskctl`. Existing program and config trees get timestamped backups.
+The installer creates the `kiosk` account/group, program/data/config directories, services, and `/usr/local/bin/kioskctl`. Existing program and config trees get timestamped backups.
 
 On systemd systems, the agent and browser services each create their own
 runtime directory at startup. Do not manually create `/run/user/<uid>` for the
-`kioskctl` system account; its graphical session uses `/run/kioskctl-user`.
+`kiosk` system account; its graphical session uses `/run/kioskctl-user`.
 
 For a physical DRM/Wayland kiosk, install and start SeatD before the browser
-service. The installer adds `kioskctl` to any existing `seat`, `video`,
+service. The installer adds `kiosk` to any existing `seat`, `video`,
 `render`, `input`, and `audio` groups.
 
 ```bash

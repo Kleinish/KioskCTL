@@ -591,7 +591,7 @@ async fn diagnostics(c: &Value) -> Value {
         .map(|v| !v.is_empty())
         .unwrap_or(false);
     let checks = vec![
-        json!({"id":"kiosk-user","ok":true,"message":format!("dedicated user {}",c.pointer("/system/kiosk_user").and_then(Value::as_str).unwrap_or("kioskctl"))}),
+        json!({"id":"kiosk-user","ok":true,"message":format!("dedicated user {}",c.pointer("/system/kiosk_user").and_then(Value::as_str).unwrap_or("kiosk"))}),
         json!({"id":"runtime-dir","ok":Path::new(runtime).exists(),"message":runtime}),
         json!({"id":"browser-executable","ok":browser::executable(c).is_some(),"message":browser::executable(c).unwrap_or_else(||"unavailable".into())}),
         json!({"id":"devtools","ok":browser_ready,"message":format!("127.0.0.1:{}",c.pointer("/browser/devtools_port").and_then(Value::as_u64).unwrap_or(9222))}),

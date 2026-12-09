@@ -15,7 +15,7 @@ pub fn default_config() -> Value {
       "browser":{"url":"https://example.com","provider":"auto","executable":"auto","user_data_dir":"auto","incognito":false,"devtools_port":9222,"extra_args":[],"pages":[],"zoom":1.0,"color_scheme":"auto","touch_ui":{"pull_to_refresh":true,"pull_threshold_px":110,"edge_drawer":false,"onscreen_keyboard":false},"prompts":{"password_manager":false,"notifications":"block","translate":false,"autofill":false}},
       "launcher":{"command":"","args":[],"working_directory":"","environment":{}},
       "admin":{"host":"0.0.0.0","port":2324,"auth":{"enabled":true,"token":"CHANGE_ME"}},
-      "system":{"kiosk_user":"kioskctl","session_service":"getty@tty1.service","tty":"tty1","runtime_dir":"auto","wayland_display":"auto","allow_power_actions":true,"enabled_marker":"/etc/kioskctl/kiosk.enabled"},
+      "system":{"kiosk_user":"kiosk","session_service":"getty@tty1.service","tty":"tty1","runtime_dir":"auto","wayland_display":"auto","allow_power_actions":true,"enabled_marker":"/etc/kioskctl/kiosk.enabled"},
       "display":{"output":"auto","mode":"preferred","refresh_hz":"auto","scale":1.0,"transform":"normal","settle_timeout":12.0,"settle_delay":1.0,"reinitialize_on_start":true,"brightness_backend":"auto"},
       "input":{"rotate_touch_with_display":true,"ignore_touch_mouse_emulation":true,"disable_touchpad_in_kiosk":false},
       "audio":{"provider":"auto"},"temperature":{"primary":"auto"},
