@@ -222,6 +222,20 @@ pub async fn set_brightness(percent: i64) -> Result<()> {
     }
     Ok(())
 }
+
+/// Parse display names from `wlr-randr` output.
+///
+/// Returns one name per non-empty, non-indented line — the first
+/// whitespace-delimited token on that line.  This is the same
+/// parsing logic used internally by [`outputs()`].
+pub fn parse_wlr_randr_names(out: &str) -> Vec<String> {
+    out.lines()
+        .filter(|line| !line.is_empty() && !line.starts_with(char::is_whitespace))
+        .filter_map(|line| line.split_whitespace().next())
+        .map(str::to_owned)
+        .collect()
+}
+
 async fn outputs(c: &Value) -> Result<Vec<String>> {
     if !has("wlr-randr") {
         bail!("wlr-randr is not installed")
@@ -234,12 +248,7 @@ async fn outputs(c: &Value) -> Result<Vec<String>> {
     if wanted != "auto" {
         return Ok(vec![wanted.into()]);
     }
-    let names = out
-        .lines()
-        .filter(|line| !line.is_empty() && !line.starts_with(char::is_whitespace))
-        .filter_map(|line| line.split_whitespace().next())
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+    let names = parse_wlr_randr_names(&out);
     if names.is_empty() {
         bail!("no Wayland outputs detected")
     }

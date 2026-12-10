@@ -1,8 +1,8 @@
 # Building custom plugins
 
 This guide describes the external-plugin interface implemented by kioskctl
-v0.6 WIP12. It is language-neutral: a plugin can be written in Rust, Python,
-Go, Bash, or any language that can read one JSON line from standard input and
+v0.6 WIP12. It is language-neutral: a plugin can be written in Rust, Go,
+Bash, or any language that can read one JSON line from standard input and
 write one JSON line to standard output.
 
 ## Important security boundary
@@ -105,38 +105,6 @@ Error:
 The host passes the `result` JSON directly to the caller. Document a stable
 object shape for every method.
 
-## Minimal Python plugin
-
-Save this as `hello-plugin`, then run `chmod +x hello-plugin`:
-
-```python
-#!/usr/bin/env python3
-import json
-import sys
-
-def reply(request_id, result=None, error=None):
-    message = {"jsonrpc": "2.0", "id": request_id}
-    message["result" if error is None else "error"] = result if error is None else error
-    print(json.dumps(message), flush=True)
-
-try:
-    request = json.loads(sys.stdin.readline())
-except json.JSONDecodeError as exc:
-    reply(None, error={"code": -32700, "message": str(exc)})
-    raise SystemExit(0)
-
-request_id = request.get("id")
-if request.get("protocol") != 1:
-    reply(request_id, error={"code": -32600, "message": "unsupported protocol"})
-elif request.get("method") == "status":
-    reply(request_id, result={"healthy": True, "message": "hello from Python"})
-else:
-    reply(request_id, error={"code": -32601, "message": "method not found"})
-```
-
-A matching Rust example is in `examples/plugins/hello-rust`; a complete Python
-example is in `examples/plugins/hello-python`.
-
 ## Test locally
 
 ```bash
@@ -148,7 +116,7 @@ printf '%s\n' \
 Expected response:
 
 ```json
-{"jsonrpc":"2.0","id":1,"result":{"healthy":true,"message":"hello from Python"}}
+{"jsonrpc":"2.0","id":1,"result":{"healthy":true,"message":"hello"}}
 ```
 
 ## Install and invoke
