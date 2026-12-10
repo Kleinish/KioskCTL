@@ -15,15 +15,91 @@ for arg in "$@"; do
 done
 [ "$VERSION" = "latest" ] || VERSION="${VERSION#v}"
 
+# --- Runtime packages (grouped by purpose) ---
+# Separate from build-only packages (Rust, cargo, gcc, etc.).
+# Already-installed packages are left alone (pacman --needed).
+
+# Kiosk runtime: cage, chromium, wlr-randr, seatd, mesa
+declare -a RUNTIME_KIOSK=(cage chromium wlr-randr seatd mesa)
+
+# Audio: pipewire, pipewire-audio, pipewire-alsa, pipewire-pulse, wireplumber,
+#         alsa-card-profiles, alsa-utils, rtkit
+declare -a RUNTIME_AUDIO=(pipewire pipewire-audio pipewire-alsa pipewire-pulse wireplumber alsa-card-profiles alsa-utils rtkit)
+
+# Utilities: brightnessctl, ca-certificates, curl, unzip
+declare -a RUNTIME_UTILITIES=(brightnessctl ca-certificates curl unzip)
+
+# Fonts: noto-fonts, noto-fonts-emoji
+declare -a RUNTIME_FONTS=(noto-fonts noto-fonts-emoji)
+
+# All runtime packages (concatenated from groups)
+declare -a RUNTIME_ALL=(
+  "${RUNTIME_KIOSK[@]}"
+  "${RUNTIME_AUDIO[@]}"
+  "${RUNTIME_UTILITIES[@]}"
+  "${RUNTIME_FONTS[@]}"
+)
+
+# --- Flags ---
+DRY_RUN=false
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) DRY_RUN=true ;;
+  esac
+done
+
 # --- Override ---
 TARGET=${KIOSKCTL_TARGET:-/opt/kioskctl}
 RELEASE_DIR="$TARGET/.kioskctl-release"
 ARCHIVE_DIR="$RELEASE_DIR/files"
 
+# --- Install runtime packages (Arch pacman) ---
+# Available in both local-binary and release-download modes.
+# --dry-run prints the grouped list and exits 0 without installing.
+install_runtime_packages() {
+  if $DRY_RUN; then
+    echo "Would install the following runtime packages:"
+    echo ""
+    echo "Kiosk runtime:"
+    printf '  %s\n' "${RUNTIME_KIOSK[@]}"
+    echo ""
+    echo "Audio:"
+    printf '  %s\n' "${RUNTIME_AUDIO[@]}"
+    echo ""
+    echo "Utilities:"
+    printf '  %s\n' "${RUNTIME_UTILITIES[@]}"
+    echo ""
+    echo "Fonts:"
+    printf '  %s\n' "${RUNTIME_FONTS[@]}"
+    echo ""
+    echo "Total: ${#RUNTIME_ALL[@]} packages"
+    return 0
+  fi
+
+  echo "Installing runtime packages… (pacman --needed)"
+  local failed=""
+  for group_name in kiosk audio utilities fonts; do
+    local -n _group="RUNTIME_${group_name^^}"
+    echo "  Installing ${group_name} group (${#_group[@]} packages)…"
+    if ! pacman --needed -Sy "${_group[@]}" --noconfirm 2>&1; then
+      echo "Error: pacman failed while installing ${group_name} group: ${_group[*]}" >&2
+      failed="yes"
+    fi
+  done
+
+  if [ -n "$failed" ]; then
+    echo "Error: one or more runtime packages failed to install." >&2
+    echo "Run 'pacman -Qs <package>' to check which packages are available." >&2
+    exit 1
+  fi
+  echo "Runtime packages installed."
+}
+
 if [ -n "${KIOSKCTL_BINARY:-}" ]; then
   # Local-binary mode — no download, no tarball.
   # The caller is responsible for providing config, systemd units, and web assets.
   BIN="$KIOSKCTL_BINARY"
+  install_runtime_packages
 else
   # Release-download mode.
 
@@ -79,6 +155,9 @@ else
     tar -xzf /tmp/kioskctl-files.tar.gz -C "$ARCHIVE_DIR"
     rm -f /tmp/kioskctl-files.tar.gz
   fi
+
+  # --- Install runtime packages ---
+  install_runtime_packages
 
   BIN="/tmp/${BIN_NAME}"
 fi
