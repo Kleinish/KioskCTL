@@ -1,15 +1,87 @@
 #!/bin/bash
-# /opt/kioskctl/install.sh — installer for KioskCTL 0.6.0
+# /opt/kioskctl/install.sh — installer for KioskCTL
+# Download and install a prebuilt binary from the latest Forgejo release,
+# or install a local binary when KIOSKCTL_BINARY is set.
 set -euo pipefail
 
-if ! grep -q '^ID=arch' /etc/os-release 2>/dev/null; then
-  echo "Error: kioskctl requires Arch Linux (ID=arch in /etc/os-release)" >&2
-  exit 1
-fi
+# --- Version ---
+# Usage:  sudo ./install.sh --version=TAG   (default: latest release)
+VERSION="latest"
+for arg in "$@"; do
+  case "$arg" in
+    --version=*|--version ) VERSION="${arg#*=}" ;;
+    *v[0-9]* ) VERSION="$arg" ;;
+  esac
+done
+[ "$VERSION" = "latest" ] || VERSION="${VERSION#v}"
 
-ROOT="$(cd "$(dirname "$0")" && pwd)"
+# --- Override ---
 TARGET=${KIOSKCTL_TARGET:-/opt/kioskctl}
-BIN=${KIOSKCTL_BINARY:-$ROOT/target/release/kioskctl}
+RELEASE_DIR="$TARGET/.kioskctl-release"
+ARCHIVE_DIR="$RELEASE_DIR/files"
+
+if [ -n "${KIOSKCTL_BINARY:-}" ]; then
+  # Local-binary mode — no download, no tarball.
+  # The caller is responsible for providing config, systemd units, and web assets.
+  BIN="$KIOSKCTL_BINARY"
+else
+  # Release-download mode.
+
+  # --- OS check ---
+  if ! grep -q '^ID=arch' /etc/os-release 2>/dev/null; then
+    echo "Error: kioskctl requires Arch Linux (ID=arch in /etc/os-release)" >&2
+    exit 1
+  fi
+
+  # --- Architecture detection ---
+  case "$(uname -m)" in
+    x86_64)  ARCH="x86_64" ;;
+    aarch64) ARCH="aarch64" ;;
+    *)       echo "Error: unsupported architecture '$(uname -m)'. kioskctl supports x86_64 and aarch64." >&2; exit 1 ;;
+  esac
+
+  # --- Download URLs ---
+  # KIOSKCTL_RELEASE_URL overrides the base URL (for testing).
+  REPO="${KIOSKCTL_RELEASE_URL:-https://forgejo.nimbus.website/capsule-corp/KioskCTL}"
+  BIN_URL="${REPO}/releases/download/v${VERSION}/kioskctl-${ARCH}-unknown-linux-gnu"
+  ARCHIVE_URL="${REPO}/releases/expand_assets/v${VERSION}/kioskctl-files-v${VERSION}.tar.gz"
+  BIN_NAME="kioskctl-${ARCH}-unknown-linux-gnu"
+  CHECKSUMS_URL="${REPO}/releases/download/v${VERSION}/SHA256SUMS"
+
+  # --- Download binary ---
+  echo "Downloading kioskctl v${VERSION} for ${ARCH}…"
+  if ! curl -fsSLo "/tmp/${BIN_NAME}" "$BIN_URL"; then
+    echo "Error: failed to download binary from $BIN_URL" >&2
+    exit 1
+  fi
+
+  # --- Verify checksum ---
+  echo "Verifying checksum…"
+  TMP_SUMS=$(mktemp)
+  if curl -fsSLo "$TMP_SUMS" "$CHECKSUMS_URL"; then
+    if ! grep -q "$BIN_NAME" "$TMP_SUMS" || \
+       ! (cd /tmp && sha256sum -c "$TMP_SUMS" 2>/dev/null) | grep -q "$BIN_NAME: OK"; then
+      echo "Error: SHA256 checksum mismatch for $BIN_NAME" >&2
+      rm -f "/tmp/${BIN_NAME}" "$TMP_SUMS"
+      exit 1
+    fi
+    rm -f "$TMP_SUMS"
+  else
+    echo "Error: failed to download SHA256SUMS — aborting install." >&2
+    rm -f "/tmp/${BIN_NAME}"
+    exit 1
+  fi
+
+  # --- Download supporting-files tarball ---
+  if curl -fsSLo /tmp/kioskctl-files.tar.gz "$ARCHIVE_URL" 2>/dev/null; then
+    echo "Downloading supporting files …"
+    mkdir -p "$ARCHIVE_DIR"
+    tar -xzf /tmp/kioskctl-files.tar.gz -C "$ARCHIVE_DIR"
+    rm -f /tmp/kioskctl-files.tar.gz
+  fi
+
+  BIN="/tmp/${BIN_NAME}"
+fi
 
 # --- User / group ---
 STAMP="$(date +%Y%m%d-%H%M%S)"
@@ -70,11 +142,29 @@ done
 # Create directories (ownership: kiosk group for data dirs)
 install -d -m 0755 "$TARGET/web" "$TARGET/scripts" /etc/kioskctl/plugins.d /var/lib/kiosk/screensaver /var/lib/kioskctl/plugins /run/kioskctl
 
+# --- Install supporting files (release-download mode) ---
+if [ -n "${KIOSKCTL_BINARY:-}" ]; then
+  # Local-binary mode — no tarball; files must come from elsewhere.
+  :
+else
+  # Extract the release tarball into the target directory.
+  mkdir -p "$TARGET"
+  tar -xzf "$ARCHIVE_DIR/../kioskctl-files.tar.gz" -C "$TARGET" 2>/dev/null || true
+fi
+
 # Install binary
 install -m 0755 "$BIN" /usr/local/bin/kioskctl
 
 # Install default config if none exists
-if [ ! -f /etc/kioskctl/config.yaml ]; then install -m 0640 -o root -g kiosk "$ROOT/examples/config.yaml" /etc/kioskctl/config.yaml; fi
+if [ ! -f /etc/kioskctl/config.yaml ]; then
+  CONFIG_SRC="${KIOSKCTL_BINARY:+/dev/null}"
+  if [ -z "$CONFIG_SRC" ]; then
+    CONFIG_SRC="$ARCHIVE_DIR/examples/config.yaml"
+  fi
+  if [ -f "$CONFIG_SRC" ]; then
+    install -m 0640 -o root -g kiosk "$CONFIG_SRC" /etc/kioskctl/config.yaml
+  fi
+fi
 
 # TLS certificates (self-signed, for local use only)
 CERT_DIR=/etc/kioskctl/tls
@@ -87,11 +177,16 @@ echo "Verifying config..."
 /usr/local/bin/kioskctl --config /etc/kioskctl/config.yaml check-config
 
 # --- Systemd units ---
-install -m 0644 "$ROOT/systemd/kioskctl-agent.service" /etc/systemd/system/
-install -m 0644 "$ROOT/systemd/kioskctl-browser.service" /etc/systemd/system/
+if [ -n "${KIOSKCTL_BINARY:-}" ]; then
+  # Local-binary mode — units must be provided by caller.
+  :
+else
+  install -m 0644 "$TARGET/systemd/kioskctl-agent.service" /etc/systemd/system/
+  install -m 0644 "$TARGET/systemd/kioskctl-browser.service" /etc/systemd/system/
+fi
 
 # Start services
 systemctl enable --now kioskctl-agent.service
 systemctl enable --now kioskctl-browser.service
 
-echo "kioskctl 0.6.0 installed. Backup suffix: $STAMP"
+echo "kioskctl installed. Backup suffix: $STAMP"
