@@ -20,6 +20,11 @@ jobs:
             install -D "target/$t/release/kioskctl" "dist/kioskctl-$t"
           done
           cd dist && sha256sum kioskctl-* > SHA256SUMS
+      - name: Package supporting files
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          tar -czf "dist/kioskctl-files-v${VERSION}.tar.gz" \
+            examples systemd web scripts
       - uses: https://code.forgejo.org/actions/forgejo-release@v2
         with:
           direction: upload
