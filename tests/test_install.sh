@@ -2,7 +2,7 @@
 # tests/test_install.sh — Tests for install.sh download path.
 #
 # Uses a local HTTP server to mock a Forgejo release.
-# Runs on any Linux distro (mocks Arch-specific checks).
+# Runs on any Linux distro (mocks the Arch-specific /etc/os-release check).
 #
 # Prerequisites: python3, curl, sha256sum
 # Usage: bash tests/test_install.sh

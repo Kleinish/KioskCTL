@@ -7,6 +7,7 @@
 - Applied saved display transform and scale through `wlr-randr` when using the Display & Input settings.
 - **Breaking:** Renamed the dedicated system account from `kioskctl` to `kiosk` (user, group, home `/var/lib/kiosk`). The `kioskctl` binary, systemd unit names (`kioskctl-agent`, `kioskctl-browser`), config path (`/etc/kioskctl`), and doctor check ID (`kiosk-user`) are unchanged.
   - See `docs/archive/releases/MIGRATION-kioskctl-to-kiosk.md` for the migration procedure.
+- **Breaking:** kioskctl is now Arch Linux only. Removed all OpenRC service files and non-Arch platform references. The installer rejects non-Arch hosts with a clear error message.
 
 ## 0.6.0 — release candidate worktree
 
