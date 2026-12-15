@@ -1,0 +1,5 @@
+#!/bin/bash
+# stub_loginctl — stub that records loginctl calls (not yet called by install.sh)
+LOGFILE="${KIOSKCTL_STUB_LOG:-/dev/null}"
+echo "loginctl $*" >> "$LOGFILE"
+exit 0

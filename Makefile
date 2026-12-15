@@ -1,6 +1,7 @@
 .PHONY: test check build release
 test:
 	cargo test --all-targets
+	bash tests/test_install_harness.sh
 check:
 	cargo fmt --check
 	cargo clippy --all-targets -- -D warnings

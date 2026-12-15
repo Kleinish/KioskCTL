@@ -1,0 +1,17 @@
+#!/bin/bash
+# stub_openssl — simulates self-signed cert creation
+LOGFILE="${KIOSKCTL_STUB_LOG:-/dev/null}"
+echo "openssl $*" >> "$LOGFILE"
+# Extract key and cert output paths from the -keyout and -out arguments
+key_file=""
+crt_file=""
+for ((i=1; i<=$#; i++)); do
+  case "${!i}" in
+    -keyout) eval "key_file=\${$((i+1))}" ;;
+    -out)    eval "crt_file=\${$((i+1))}" ;;
+  esac
+done
+# Create fake cert files
+[ -n "$key_file" ] && echo "FAKE_KEY" > "$key_file"
+[ -n "$crt_file" ] && echo "FAKE_CERT" > "$crt_file"
+exit 0

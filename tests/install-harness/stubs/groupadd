@@ -1,0 +1,17 @@
+#!/bin/bash
+# groupadd — records groupadd calls and creates fake group
+LOGFILE="${KIOSKCTL_STUB_LOG:-/dev/null}"
+echo "groupadd $*" >> "$LOGFILE"
+if [ -n "$KIOSKCTL_STUB_ROOT" ]; then
+  mkdir -p "${KIOSKCTL_STUB_ROOT}/etc"
+  FAKE_GID=$(awk -F: '{print $3}' "${KIOSKCTL_STUB_ROOT}/etc/group" 2>/dev/null | sort -n | tail -1)
+  [ -z "$FAKE_GID" ] && FAKE_GID=999
+  FAKE_GID=$((FAKE_GID + 1))
+  local_name=""
+  for a in "$@"; do
+    [[ "$a" == --* ]] && continue
+    local_name="$a"
+  done
+  [ -n "$local_name" ] && echo "${local_name}:x:${FAKE_GID}:" >> "${KIOSKCTL_STUB_ROOT}/etc/group"
+fi
+exit 0

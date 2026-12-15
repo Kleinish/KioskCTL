@@ -1,0 +1,5 @@
+#!/bin/bash
+# stub_date — records date calls
+LOGFILE="${KIOSKCTL_STUB_LOG:-/dev/null}"
+echo "date $*" >> "$LOGFILE"
+/usr/bin/date "$@"

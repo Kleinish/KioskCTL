@@ -1,0 +1,33 @@
+#!/bin/bash
+# stub_usermod — records usermod calls
+LOGFILE="${KIOSKCTL_STUB_LOG:-/dev/null}"
+echo "usermod $*" >> "$LOGFILE"
+# If -l (rename), simulate rename in fake passwd
+if [ "$KIOSKCTL_STUB_ROOT" ]; then
+  if [[ " $* " == *" -l "* ]]; then
+    NEW_NAME=""
+    OLD_NAME=""
+    for ((i=1; i<=$#; i++)); do
+      if [ "${!i}" = "-l" ]; then
+        eval "NEW_NAME=\${$((i+1))}"
+      fi
+      if [ "${!i}" = "kioskctl" ]; then
+        OLD_NAME="kioskctl"
+      fi
+    done
+    if [ -n "$NEW_NAME" ] && [ -n "$OLD_NAME" ]; then
+      sed -i "s/^${OLD_NAME}:/${NEW_NAME}:/;s|/var/lib/kioskctl|${KIOSKCTL_STUB_ROOT}/var/lib/kiosk|" "${KIOSKCTL_STUB_ROOT}/etc/passwd"
+    fi
+  fi
+  # Handle -s (shell)
+  if [[ " $* " == *" -s "* ]]; then
+    for ((i=1; i<=$#; i++)); do
+      if [ "${!i}" = "-s" ]; then
+        eval "NEW_SHELL=\${$((i+1))}"
+        break
+      fi
+    done
+    [ -n "$NEW_SHELL" ] && sed -i "s|:/usr/sbin/nologin|:${NEW_SHELL}|" "${KIOSKCTL_STUB_ROOT}/etc/passwd" 2>/dev/null
+  fi
+fi
+exit 0
