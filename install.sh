@@ -6,42 +6,105 @@ set -euo pipefail
 
 # --- Version ---
 # Usage:  sudo ./install.sh --version=TAG   (default: latest release)
-# --root PREFIX  test-only: prefix all system paths with PREFIX
 VERSION="latest"
-ROOT=""
 for arg in "$@"; do
   case "$arg" in
     --version=*|--version ) VERSION="${arg#*=}" ;;
-    --root=* )            ROOT="${arg#*=}" ;;
-    *v[0-9]* )            VERSION="$arg" ;;
+    *v[0-9]* ) VERSION="$arg" ;;
   esac
 done
 [ "$VERSION" = "latest" ] || VERSION="${VERSION#v}"
 
-# --- Test-only root prefix ---
-# When --root is set, all paths below are prefixed with ROOT.
-# This is a test harness feature only — not a user-facing option.
-if [ -n "$ROOT" ]; then
-  # Override the os-release path so the OS check reads from the fake root.
-  OS_RELEASE="${ROOT}/etc/os-release"
-else
-  OS_RELEASE="/etc/os-release"
-fi
+# --- Runtime packages (grouped by purpose) ---
+# Separate from build-only packages (Rust, cargo, gcc, etc.).
+# Already-installed packages are left alone (pacman --needed).
+
+# Kiosk runtime: cage, chromium, wlr-randr, seatd, mesa
+declare -a RUNTIME_KIOSK=(cage chromium wlr-randr seatd mesa)
+
+# Audio: pipewire, pipewire-audio, pipewire-alsa, pipewire-pulse, wireplumber,
+#         alsa-card-profiles, alsa-utils, rtkit
+declare -a RUNTIME_AUDIO=(pipewire pipewire-audio pipewire-alsa pipewire-pulse wireplumber alsa-card-profiles alsa-utils rtkit)
+
+# Utilities: brightnessctl, ca-certificates, curl, unzip
+declare -a RUNTIME_UTILITIES=(brightnessctl ca-certificates curl unzip)
+
+# Fonts: noto-fonts, noto-fonts-emoji
+declare -a RUNTIME_FONTS=(noto-fonts noto-fonts-emoji)
+
+# All runtime packages (concatenated from groups)
+declare -a RUNTIME_ALL=(
+  "${RUNTIME_KIOSK[@]}"
+  "${RUNTIME_AUDIO[@]}"
+  "${RUNTIME_UTILITIES[@]}"
+  "${RUNTIME_FONTS[@]}"
+)
+
+# --- Flags ---
+DRY_RUN=false
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) DRY_RUN=true ;;
+  esac
+done
 
 # --- Override ---
 TARGET=${KIOSKCTL_TARGET:-/opt/kioskctl}
 RELEASE_DIR="$TARGET/.kioskctl-release"
 ARCHIVE_DIR="$RELEASE_DIR/files"
 
+# --- Install runtime packages (Arch pacman) ---
+# Available in both local-binary and release-download modes.
+# --dry-run prints the grouped list and exits 0 without installing.
+install_runtime_packages() {
+  if $DRY_RUN; then
+    echo "Would install the following runtime packages:"
+    echo ""
+    echo "Kiosk runtime:"
+    printf '  %s\n' "${RUNTIME_KIOSK[@]}"
+    echo ""
+    echo "Audio:"
+    printf '  %s\n' "${RUNTIME_AUDIO[@]}"
+    echo ""
+    echo "Utilities:"
+    printf '  %s\n' "${RUNTIME_UTILITIES[@]}"
+    echo ""
+    echo "Fonts:"
+    printf '  %s\n' "${RUNTIME_FONTS[@]}"
+    echo ""
+    echo "Total: ${#RUNTIME_ALL[@]} packages"
+    return 0
+  fi
+
+  echo "Installing runtime packages… (pacman --needed)"
+  local failed=""
+  for group_name in kiosk audio utilities fonts; do
+    local -n _group="RUNTIME_${group_name^^}"
+    echo "  Installing ${group_name} group (${#_group[@]} packages)…"
+    if ! pacman --needed -Sy "${_group[@]}" --noconfirm 2>&1; then
+      echo "Error: pacman failed while installing ${group_name} group: ${_group[*]}" >&2
+      failed="yes"
+    fi
+  done
+
+  if [ -n "$failed" ]; then
+    echo "Error: one or more runtime packages failed to install." >&2
+    echo "Run 'pacman -Qs <package>' to check which packages are available." >&2
+    exit 1
+  fi
+  echo "Runtime packages installed."
+}
+
 if [ -n "${KIOSKCTL_BINARY:-}" ]; then
   # Local-binary mode — no download, no tarball.
   # The caller is responsible for providing config, systemd units, and web assets.
   BIN="$KIOSKCTL_BINARY"
+  install_runtime_packages
 else
   # Release-download mode.
 
   # --- OS check ---
-  if ! grep -q '^ID=arch' "$OS_RELEASE" 2>/dev/null; then
+  if ! grep -q '^ID=arch' /etc/os-release 2>/dev/null; then
     echo "Error: kioskctl requires Arch Linux (ID=arch in /etc/os-release)" >&2
     exit 1
   fi
@@ -93,29 +156,14 @@ else
     rm -f /tmp/kioskctl-files.tar.gz
   fi
 
+  # --- Install runtime packages ---
+  install_runtime_packages
+
   BIN="/tmp/${BIN_NAME}"
 fi
 
 # --- User / group ---
 STAMP="$(date +%Y%m%d-%H%M%S)"
-
-# Helper: prefix a path with ROOT when set
-prefix_root() {
-  if [ -n "$ROOT" ]; then
-    echo "${ROOT}${1}"
-  else
-    echo "$1"
-  fi
-}
-
-# Paths used by the user/group section
-ETC_KIOSKCTL=$(prefix_root "/etc/kioskctl")
-VAR_LIB_KIOSK=$(prefix_root "/var/lib/kiosk")
-VAR_LIB_KIOSKCTL=$(prefix_root "/var/lib/kioskctl")
-RUN_KIOSKCTL=$(prefix_root "/run/kioskctl")
-USR_LOCAL_BIN=$(prefix_root "/usr/local/bin")
-USR_SBIN_NOLOGIN=$(prefix_root "/usr/sbin/nologin")
-ETC_SYSTEMD=$(prefix_root "/etc/systemd/system")
 
 # Check whether a kiosk user already exists before creating or migrating
 if id kiosk >/dev/null 2>&1; then
@@ -141,13 +189,13 @@ else
     OLD_GID="$(getent group kioskctl | cut -d: -f3)"
 
     # Rename user: change login name and move home directory
-    usermod -l kiosk -d "$VAR_LIB_KIOSK" -m kioskctl
+    usermod -l kiosk -d /var/lib/kiosk -m kioskctl
     # Rename group
     groupmod -n kiosk kioskctl
     # Fix ownership of the renamed home directory
-    chown -R "${OLD_UID}:${OLD_GID}" "$VAR_LIB_KIOSK"
+    chown -R "${OLD_UID}:${OLD_GID}" /var/lib/kiosk
     # Update shell to a real shell for systemd interactive session
-    usermod -s "$USR_SBIN_NOLOGIN" kiosk
+    usermod -s /usr/sbin/nologin kiosk
 
     # Restart units after rename
     systemctl daemon-reload
@@ -158,7 +206,7 @@ else
     echo "No existing kioskctl account found — creating fresh 'kiosk' account."
     # Fresh install — create kiosk user/group
     getent group kiosk >/dev/null 2>&1 || groupadd --system kiosk
-    id kiosk >/dev/null 2>&1 || useradd --system --gid kiosk --home-dir "$VAR_LIB_KIOSK" --create-home --shell "$USR_SBIN_NOLOGIN" kiosk
+    id kiosk >/dev/null 2>&1 || useradd --system --gid kiosk --home-dir /var/lib/kiosk --create-home --shell /usr/sbin/nologin kiosk
   fi
 fi
 
@@ -168,10 +216,10 @@ for group in seat video render input audio; do
 done
 
 # Backup existing config
-[ ! -f "${ETC_KIOSKCTL}/config.yaml" ] || cp -a "${ETC_KIOSKCTL}/config.yaml" "${ETC_KIOSKCTL}/config.yaml.backup-${STAMP}"
+[ ! -f /etc/kioskctl/config.yaml ] || cp -a /etc/kioskctl/config.yaml "/etc/kioskctl/config.yaml.backup-${STAMP}"
 
 # Create directories (ownership: kiosk group for data dirs)
-install -d -m 0755 "$TARGET/web" "$TARGET/scripts" "${ETC_KIOSKCTL}/plugins.d" "$VAR_LIB_KIOSK/screensaver" "$VAR_LIB_KIOSKCTL/plugins" "$RUN_KIOSKCTL"
+install -d -m 0755 "$TARGET/web" "$TARGET/scripts" /etc/kioskctl/plugins.d /var/lib/kiosk/screensaver /var/lib/kioskctl/plugins /run/kioskctl
 
 # --- Install supporting files (release-download mode) ---
 if [ -n "${KIOSKCTL_BINARY:-}" ]; then
@@ -184,36 +232,36 @@ else
 fi
 
 # Install binary
-install -m 0755 "$BIN" "${USR_LOCAL_BIN}/kioskctl"
+install -m 0755 "$BIN" /usr/local/bin/kioskctl
 
 # Install default config if none exists
-if [ ! -f "${ETC_KIOSKCTL}/config.yaml" ]; then
+if [ ! -f /etc/kioskctl/config.yaml ]; then
   CONFIG_SRC="${KIOSKCTL_BINARY:+/dev/null}"
   if [ -z "$CONFIG_SRC" ]; then
     CONFIG_SRC="$ARCHIVE_DIR/examples/config.yaml"
   fi
   if [ -f "$CONFIG_SRC" ]; then
-    install -m 0640 -o root -g kiosk "$CONFIG_SRC" "${ETC_KIOSKCTL}/config.yaml"
+    install -m 0640 -o root -g kiosk "$CONFIG_SRC" /etc/kioskctl/config.yaml
   fi
 fi
 
 # TLS certificates (self-signed, for local use only)
-CERT_DIR="${ETC_KIOSKCTL}/tls"
+CERT_DIR=/etc/kioskctl/tls
 install -d -m 0700 "$CERT_DIR"
 openssl req -x509 -newkey rsa:4096 -keyout "$CERT_DIR/server.key" -out "$CERT_DIR/server.crt" \
     -days 365 -nodes -subj "/CN=kioskctl" 2>/dev/null
 chown -R root:kiosk "$CERT_DIR"
 
 echo "Verifying config..."
-"${USR_LOCAL_BIN}/kioskctl" --config "${ETC_KIOSKCTL}/config.yaml" check-config
+/usr/local/bin/kioskctl --config /etc/kioskctl/config.yaml check-config
 
 # --- Systemd units ---
 if [ -n "${KIOSKCTL_BINARY:-}" ]; then
   # Local-binary mode — units must be provided by caller.
   :
 else
-  install -m 0644 "$TARGET/systemd/kioskctl-agent.service" "${ETC_SYSTEMD}/"
-  install -m 0644 "$TARGET/systemd/kioskctl-browser.service" "${ETC_SYSTEMD}/"
+  install -m 0644 "$TARGET/systemd/kioskctl-agent.service" /etc/systemd/system/
+  install -m 0644 "$TARGET/systemd/kioskctl-browser.service" /etc/systemd/system/
 fi
 
 # Start services

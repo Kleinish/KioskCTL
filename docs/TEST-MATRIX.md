@@ -48,7 +48,7 @@ sudo /opt/kioskctl/scripts/matrix-smoke.sh
 
 ## Web UI checks
 
-On every host verify:
+On every Arch host verify:
 
 1. Physical display fills the selected resolution.
 2. Password-save prompt does not appear.
