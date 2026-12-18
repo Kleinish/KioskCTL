@@ -1,7 +1,0 @@
-#!/bin/bash
-# stub_cp — simulates cp command for backup
-LOGFILE="${KIOSKCTL_STUB_LOG:-/dev/null}"
-echo "cp $*" >> "$LOGFILE"
-mkdir -p "$(dirname "$2")" 2>/dev/null || true
-cp -f "$1" "$2" 2>/dev/null || true
-exit 0

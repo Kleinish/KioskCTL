@@ -1,7 +1,0 @@
-#!/bin/bash
-# chown — records chown calls
-LOGFILE="${KIOSKCTL_STUB_LOG:-/dev/null}"
-echo "chown $*" >> "$LOGFILE"
-# Delegate to real chown (allows permission-based operations on fake root)
-/usr/bin/chown "$@" 2>/dev/null || true
-exit 0

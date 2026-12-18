@@ -1,7 +1,0 @@
-#!/bin/bash
-# stub_systemctl — records systemctl calls
-LOGFILE="${KIOSKCTL_STUB_LOG:-/dev/null}"
-echo "systemctl $*" >> "$LOGFILE"
-# Simulate systemctl behavior:
-# stop/start/enable/daemon-reload all succeed (exit 0)
-exit 0

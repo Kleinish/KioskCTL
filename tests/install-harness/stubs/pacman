@@ -1,5 +1,0 @@
-#!/bin/bash
-# stub_pacman — stub that records pacman calls (not yet called by install.sh)
-LOGFILE="${KIOSKCTL_STUB_LOG:-/dev/null}"
-echo "pacman $*" >> "$LOGFILE"
-exit 0
