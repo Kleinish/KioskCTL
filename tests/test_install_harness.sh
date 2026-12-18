@@ -20,16 +20,19 @@ done
 # Some installer probes deliberately swallow command failures. Keep an independent
 # record so even an ignored unknown command makes the harness fail.
 printf '%s\n' 'command_not_found_handle() { echo "UNSTUBBED $*" >> /calls; return 127; }' > "$work/bash-env"
-run_install() {
-  : > "$work/calls"
-  status=0
+sandbox() {
   bwrap --unshare-all --die-with-parent --clearenv --setenv PATH /bin \
     --setenv BASH_ENV /bash-env --setenv KIOSKCTL_BINARY /fixture/kioskctl \
-    --bind "$etc" /etc --bind "$work/calls" /calls --dev /dev \
+    --bind "$root" / --bind "$work/calls" /calls --dev /dev \
     --dir /usr/local/bin --ro-bind "$PWD/install.sh" /install.sh \
     --ro-bind "$PWD/tests/install-harness/stub.sh" /fixture/kioskctl \
     --ro-bind "$work/bash-env" /bash-env "${mounts[@]}" \
-    /bin/bash /install.sh > "$work/output" 2>&1 || status=$?
+    "$@"
+}
+run_install() {
+  : > "$work/calls"
+  status=0
+  sandbox /bin/bash /install.sh > "$work/output" 2>&1 || status=$?
   if grep -q '^UNSTUBBED ' "$work/calls"; then cat "$work/calls" >&2; exit 1; fi
 }
 assert_call_order() {
@@ -41,8 +44,9 @@ assert_call_order() {
 } < "$work/calls"
 
 new_root() {
-  mkdir "$work/$1"
-  etc="$work/$1"
+  root="$work/$1"
+  etc="$root/etc"
+  mkdir -p "$etc"
   printf 'root:x:0:0::/root:/bin/bash\n' > "$etc/passwd"
   printf 'root:x:0:\n' > "$etc/group"
 }
@@ -57,11 +61,12 @@ new_root conflict
 printf 'kiosk:x:803:804::/var/lib/kiosk:/bin/bash\n' >> "$etc/passwd"
 printf 'kioskctl:x:716:825::/var/lib/kioskctl:/bin/bash\n' >> "$etc/passwd"
 printf 'kioskctl:x:825:\n' >> "$etc/group"
-cp -a "$etc" "$work/before"
+sandbox /bin/bash -c :  # materialize mount points before the snapshot
+cp -a "$root" "$work/before"
 run_install
 [[ $status == 2 ]]
 grep -Eq 'both.*kiosk.*kioskctl' "$work/output"
-diff -r "$work/before" "$etc"
+diff -r "$work/before" "$root"
 if grep -Ev '^(id|getent) ' "$work/calls"; then echo 'Unexpected conflict call' >&2; exit 1; fi
 echo 'PASS both accounts: no mutations or service calls'
 
