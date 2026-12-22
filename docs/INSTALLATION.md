@@ -32,9 +32,11 @@ The installer creates the `kiosk` account/group and deploys:
 
 Only those two state directories belong to the `kiosk` account, and only the
 directories themselves change owner (no recursive chown). Config, TLS material
-and application files stay root-owned. The installer refuses a configured
-profile or screensaver path inside a root-managed location such as `/etc`,
-`/usr`, `/opt` or `/var/lib/kioskctl` itself. An existing config gets a
+and application files stay root-owned. A configured profile or screensaver
+path must be a subdirectory of `/var/lib/kioskctl` (not `plugins/`) or of
+`/var/lib/kiosk`, reached without symlinks; any other path stops the install
+before anything is changed. The installer also stops, unchanged, if
+`kioskctl print-config` cannot read the config. An existing config gets a
 timestamped backup.
 
 ### Install target

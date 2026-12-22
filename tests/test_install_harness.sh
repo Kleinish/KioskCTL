@@ -28,21 +28,26 @@ cp -a install.sh examples scripts systemd web "$bundle/"
 stub="$PWD/tests/install-harness/stub.sh"
 : > "$work/calls"
 
-# Per-scenario knobs, reset by new_root.
-source_dir=$bundle binary=/fixture/kioskctl envs=() extra=()
+# Per-scenario knobs: the bundle mounted at /src, KIOSKCTL_BINARY, the installer
+# path as invoked, and additional bwrap options (environment, binds, --chdir).
+reset_knobs() {
+  source_dir=$bundle binary=/fixture/kioskctl installer=/src/install.sh
+  bwrap_env=() bwrap_binds=()
+}
+reset_knobs
 sandbox() {
   bwrap --unshare-all --die-with-parent --clearenv --setenv PATH /bin \
-    --setenv BASH_ENV /bash-env --setenv KIOSKCTL_BINARY "$binary" "${envs[@]}" \
+    --setenv BASH_ENV /bash-env --setenv KIOSKCTL_BINARY "$binary" "${bwrap_env[@]}" \
     --bind "$root" / --bind "$work/calls" /calls --bind "$owners" /owners --dev /dev \
     --dir /usr/local/bin --ro-bind "$source_dir" /src \
     --ro-bind "$stub" /fixture/kioskctl \
-    --ro-bind "$work/bash-env" /bash-env "${mounts[@]}" "${extra[@]}" \
+    --ro-bind "$work/bash-env" /bash-env "${mounts[@]}" "${bwrap_binds[@]}" \
     "$@"
 }
 run_install() {
   : > "$work/calls"
   status=0
-  sandbox /bin/bash /src/install.sh "$@" > "$work/output" 2>&1 || status=$?
+  sandbox /bin/bash "$installer" "$@" > "$work/output" 2>&1 || status=$?
   if grep -q '^UNSTUBBED ' "$work/calls"; then cat "$work/calls" >&2; exit 1; fi
 }
 fail() { echo "FAIL: $*" >&2; cat "$work/output" >&2; exit 1; }
@@ -83,11 +88,11 @@ new_root() {
   : > "$owners"
   printf 'root:x:0:0::/root:/bin/bash\n' > "$etc/passwd"
   printf 'root:x:0:\n' > "$etc/group"
-  source_dir=$bundle binary=/fixture/kioskctl envs=() extra=()
+  reset_knobs
 }
 use_root() {  # rerun against a root left by an earlier scenario
   root="$work/$1" owners="$work/$1.owners" etc="$work/$1/etc"
-  source_dir=$bundle binary=/fixture/kioskctl envs=() extra=()
+  reset_knobs
 }
 snapshot() {
   sandbox /bin/bash -c :  # materialize mount points before the snapshot
@@ -146,7 +151,7 @@ echo 'PASS fresh install leaves the Browser inactive and prints the enable comma
 
 # --- Fresh Install with --activate ----------------------------------------
 new_root activate
-extra=(--ro-bind "$stub" /bin/Xwayland)
+bwrap_binds=(--ro-bind "$stub" /bin/Xwayland)
 run_install --activate
 [[ $status == 0 ]] || fail "--activate install exited $status"
 assert_call_order 'systemctl daemon-reload' \
@@ -172,25 +177,46 @@ echo 'PASS reruns keep the existing enabled/disabled choice'
 
 # --- Configured kiosk-owned state ------------------------------------------
 printf 'browser:\n  url: https://example.com\n  user_data_dir: %s\nscreensaver:\n  image_dir: %s\n' \
-  /var/lib/kiosk/browser-profile /srv/slides > "$work/custom-config"
+  /var/lib/kiosk/browser-profile /var/lib/kiosk/slides > "$work/custom-config"
 new_root custom-state
-extra=(--ro-bind "$work/custom-config" /fixture/print-config)
+bwrap_binds=(--ro-bind "$work/custom-config" /fixture/print-config)
 run_install
 [[ $status == 0 ]] || fail "custom-state install exited $status"
 assert_file kiosk:kiosk 700 /var/lib/kiosk/browser-profile
-assert_file kiosk:kiosk 755 /srv/slides
+assert_file kiosk:kiosk 755 /var/lib/kiosk/slides
 [[ ! -e $root/var/lib/kioskctl/chromium ]] || fail 'default profile created although another is configured'
 echo 'PASS configured profile and screensaver directories are created for kiosk'
 
-printf 'browser:\n  user_data_dir: /etc/kioskctl\n' > "$work/unsafe-config"
-new_root unsafe-state
-extra=(--ro-bind "$work/unsafe-config" /fixture/print-config)
+unsafe=0
+for dir in /etc/kioskctl /var/log/kiosk /run/kioskctl/profile /var/lib/kioskctl \
+  /var/lib/kioskctl/plugins/x /var/lib/kiosk/../../../etc /var/lib/kiosk/link/profile; do
+  printf 'browser:\n  user_data_dir: %s\n' "$dir" > "$work/unsafe-config"
+  new_root "unsafe-state-$((unsafe++))"
+  mkdir -p "$root/var/lib/kiosk" && ln -s /etc "$root/var/lib/kiosk/link"
+  bwrap_binds=(--ro-bind "$work/unsafe-config" /fixture/print-config)
+  snapshot
+  run_install
+  [[ $status != 0 ]] || fail "unsafe user_data_dir $dir accepted"
+  grep -q "browser.user_data_dir '$dir" "$work/output" || fail "unsafe user_data_dir $dir not named"
+  assert_unchanged
+done
+echo 'PASS a profile path outside kiosk state, or through a symlink, aborts before any mutation'
+
+new_root unreadable-config
+bwrap_binds=(--ro-bind "$stub" /fixture/print-config-fails)
 snapshot
 run_install
-[[ $status != 0 ]] || fail 'unsafe user_data_dir accepted'
-grep -q 'user_data_dir' "$work/output" || fail 'unsafe user_data_dir not named'
+[[ $status != 0 ]] || fail 'print-config failure ignored'
+grep -q 'could not read' "$work/output" || fail 'print-config failure not reported'
 assert_unchanged
-echo 'PASS a root-managed profile path aborts before any mutation'
+echo 'PASS a config that print-config cannot read aborts before any mutation'
+
+new_root relative-invocation
+installer=install.sh bwrap_binds=(--chdir /src)
+run_install
+[[ $status == 0 ]] || fail "'bash install.sh' from the bundle exited $status"
+assert_deployed root:root 644 web/index.html /opt/kioskctl/web/index.html
+echo "PASS 'bash install.sh' from the bundle directory finds the companion files"
 
 # --- Validation before mutation --------------------------------------------
 new_root missing-companion
@@ -208,7 +234,7 @@ printf '#!/bin/bash\nexit 1\n' > "$work/broken-kioskctl"
 chmod 0755 "$work/broken-kioskctl"
 for bad in /fixture/broken-kioskctl /fixture/absent-kioskctl; do
   new_root "invalid-binary-${bad##*/}"
-  extra=(--ro-bind "$work/broken-kioskctl" /fixture/broken-kioskctl)
+  bwrap_binds=(--ro-bind "$work/broken-kioskctl" /fixture/broken-kioskctl)
   binary=$bad
   snapshot
   run_install
@@ -219,7 +245,7 @@ done
 echo 'PASS an invalid or missing binary aborts before any mutation'
 
 new_root custom-target
-envs=(--setenv KIOSKCTL_TARGET /srv/kioskctl)
+bwrap_env=(--setenv KIOSKCTL_TARGET /srv/kioskctl)
 snapshot
 run_install
 [[ $status != 0 ]] || fail 'non-default KIOSKCTL_TARGET accepted'

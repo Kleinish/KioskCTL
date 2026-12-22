@@ -49,7 +49,9 @@ case $cmd in
     # Stands in for the binary under test: --version and check-config succeed,
     # print-config emits an optional fixture, enable writes the default marker.
     case " $* " in
-      *' print-config '*) if [[ -f /fixture/print-config ]]; then printf '%s\n' "$(< /fixture/print-config)"; fi ;;
+      *' print-config '*)
+        [[ ! -e /fixture/print-config-fails ]] || exit 1
+        if [[ -f /fixture/print-config ]]; then printf '%s\n' "$(< /fixture/print-config)"; fi ;;
       *' enable '*) printf 'enabled\n' > /etc/kioskctl/kiosk.enabled ;;
     esac ;;
   pacman|systemctl|loginctl|openssl|Xwayland) : ;;

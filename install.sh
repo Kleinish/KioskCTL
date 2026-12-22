@@ -114,7 +114,11 @@ install_runtime_packages() {
 if [ -n "${KIOSKCTL_BINARY:-}" ]; then
   # Local-binary mode — no download; companion files come from beside this script.
   BIN="$KIOSKCTL_BINARY"
-  SOURCE_DIR=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
+  case "${BASH_SOURCE[0]}" in
+    */*) SOURCE_DIR="${BASH_SOURCE[0]%/*}" ;;
+    *) SOURCE_DIR=. ;;
+  esac
+  SOURCE_DIR=$(cd "$SOURCE_DIR" && pwd)
 else
   # Release-download mode. Everything is fetched into a staging directory so
   # nothing is installed before the bundle has been validated.
@@ -208,39 +212,45 @@ if ! "$BIN" --config "$EFFECTIVE_CONFIG" check-config >/dev/null; then
   exit 1
 fi
 
-# config_dir KEY DEFAULT — a directory setting from the effective config.
-# print-config emits YAML with two-space nesting; these keys are unique.
-config_dir() {
-  local value
-  value=$("$BIN" --config "$EFFECTIVE_CONFIG" print-config | sed -n "s/^  $1: *//;T;s/^[\"']//;s/[\"']\$//;p;q")
-  case "$value" in
-    ""|auto|"~"|null) value=$2 ;;
-  esac
-  echo "$value"
-}
+if ! PRINTED_CONFIG=$("$BIN" --config "$EFFECTIVE_CONFIG" print-config); then
+  echo "Error: could not read $EFFECTIVE_CONFIG with 'kioskctl print-config'. Nothing was changed." >&2
+  exit 1
+fi
 
-# Kiosk-owned state must never be a root-managed location: the installer would
-# hand that directory to the Kiosk Account.
-check_state_dir() {
-  local key=$1 dir=$2
-  case "$dir" in
-    /*) ;;
-    *) echo "Error: $key must be an absolute path, got '$dir'. Nothing was changed." >&2; exit 1 ;;
+# state_dir VAR KEY DEFAULT — set VAR to a kiosk-owned directory from the config.
+# print-config emits YAML with two-space nesting; user_data_dir (browser) and
+# image_dir (screensaver) each occur once. The directory is handed to the Kiosk
+# Account, so it must be a subdirectory of /var/lib/kioskctl (outside plugins/)
+# or of the account home /var/lib/kiosk, reached without symlinks.
+state_dir() {
+  local -n _dir=$1
+  local key=$2 path part
+  _dir=$(sed -n "s/^  ${key#*.}: *//;T;s/^[\"']//;s/[\"']\$//;p;q" <<< "$PRINTED_CONFIG")
+  case "$_dir" in
+    ""|auto|"~"|null) _dir=$3 ;;
   esac
-  case "$dir/" in
-    */./*|*/../*|*//*)
-      echo "Error: $key must be a normalized path, got '$dir'. Nothing was changed." >&2; exit 1 ;;
+  _dir=${_dir%/}
+  case "$_dir/" in
+    */./*|*/../*|*//*) ;;
+    /var/lib/kioskctl/plugins/*) ;;
+    /var/lib/kioskctl/?*|/var/lib/kiosk/?*)
+      local -a parts
+      IFS=/ read -ra parts <<< "${_dir#/var/lib/}"
+      path=/var/lib
+      for part in "${parts[@]}"; do
+        path="$path/$part"
+        if [ -L "$path" ]; then
+          echo "Error: $key '$_dir' passes through the symlink $path. Nothing was changed." >&2
+          exit 1
+        fi
+      done
+      return 0 ;;
   esac
-  case "${dir%/}" in
-    ""|/etc|/etc/*|/usr|/usr/*|/opt|/opt/*|/boot|/boot/*|/bin|/sbin|/lib|/lib64|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/run|/tmp|/root|/root/*|/home|/srv|/var|/var/lib|/var/lib/kioskctl|/var/lib/kioskctl/plugins|/var/lib/kioskctl/plugins/*)
-      echo "Error: $key '$dir' is a root-managed location and cannot be owned by the kiosk account. Choose a dedicated directory such as /var/lib/kioskctl/chromium. Nothing was changed." >&2
-      exit 1 ;;
-  esac
+  echo "Error: $key '$_dir' is not supported: kiosk-owned state must be a subdirectory of /var/lib/kioskctl (not plugins/) or /var/lib/kiosk. Nothing was changed." >&2
+  exit 1
 }
-PROFILE_DIR=$(config_dir user_data_dir /var/lib/kioskctl/chromium)
-SCREENSAVER_DIR=$(config_dir image_dir /var/lib/kioskctl/screensaver)
-check_state_dir browser.user_data_dir "$PROFILE_DIR"
-check_state_dir screensaver.image_dir "$SCREENSAVER_DIR"
+state_dir PROFILE_DIR browser.user_data_dir /var/lib/kioskctl/chromium
+state_dir SCREENSAVER_DIR screensaver.image_dir /var/lib/kioskctl/screensaver
 
 # A Fresh Install has neither account. Only then (or with --activate) does the
 # installer decide whether the Browser runs; Upgrades and reruns keep the choice.
