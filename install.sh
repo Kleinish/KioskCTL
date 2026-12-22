@@ -1,7 +1,9 @@
 #!/bin/bash
 # /opt/kioskctl/install.sh — installer for KioskCTL
 # Download and install a prebuilt binary from the latest Forgejo release,
-# or install a local binary when KIOSKCTL_BINARY is set.
+# or install a local binary when KIOSKCTL_BINARY is set. In local-binary mode
+# the companion files (examples/, scripts/, systemd/, web/) are taken from the
+# directory that contains this script, i.e. a release bundle or a checkout.
 set -euo pipefail
 
 # --- Version ---
@@ -41,23 +43,31 @@ declare -a RUNTIME_ALL=(
 )
 
 # --- Flags ---
+# --activate: enable kiosk mode and start the Browser at the end of this run.
 DRY_RUN=false
+ACTIVATE=false
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=true ;;
+    --activate) ACTIVATE=true ;;
   esac
 done
+
+# --- Install target ---
+# Unit files hard-code /opt/kioskctl, so any other target would leave a broken
+# Kiosk. Custom targets are a later feature; refuse before touching anything.
+DEFAULT_TARGET=/opt/kioskctl
+if [ -n "${KIOSKCTL_TARGET:-}" ] && [ "${KIOSKCTL_TARGET%/}" != "$DEFAULT_TARGET" ]; then
+  echo "Error: KIOSKCTL_TARGET=${KIOSKCTL_TARGET} is not supported. The systemd units expect ${DEFAULT_TARGET}; unset KIOSKCTL_TARGET and rerun. Nothing was changed." >&2
+  exit 2
+fi
+TARGET=$DEFAULT_TARGET
 
 # Refuse ambiguous ownership before package installs, downloads or filesystem writes.
 if id kiosk >/dev/null 2>&1 && id kioskctl >/dev/null 2>&1; then
   echo "Error: both 'kiosk' and 'kioskctl' system accounts exist. Resolve the conflict before installing." >&2
   exit 2
 fi
-
-# --- Override ---
-TARGET=${KIOSKCTL_TARGET:-/opt/kioskctl}
-RELEASE_DIR="$TARGET/.kioskctl-release"
-ARCHIVE_DIR="$RELEASE_DIR/files"
 
 # --- Install runtime packages (Arch pacman) ---
 # Available in both local-binary and release-download modes.
@@ -102,12 +112,16 @@ install_runtime_packages() {
 }
 
 if [ -n "${KIOSKCTL_BINARY:-}" ]; then
-  # Local-binary mode — no download, no tarball.
-  # The caller is responsible for providing config, systemd units, and web assets.
+  # Local-binary mode — no download; companion files come from beside this script.
   BIN="$KIOSKCTL_BINARY"
-  install_runtime_packages
+  case "${BASH_SOURCE[0]}" in
+    */*) SOURCE_DIR="${BASH_SOURCE[0]%/*}" ;;
+    *) SOURCE_DIR=. ;;
+  esac
+  SOURCE_DIR=$(cd "$SOURCE_DIR" && pwd)
 else
-  # Release-download mode.
+  # Release-download mode. Everything is fetched into a staging directory so
+  # nothing is installed before the bundle has been validated.
 
   # --- OS check ---
   if ! grep -q '^ID=arch' /etc/os-release 2>/dev/null; then
@@ -130,43 +144,123 @@ else
   BIN_NAME="kioskctl-${ARCH}-unknown-linux-gnu"
   CHECKSUMS_URL="${REPO}/releases/download/v${VERSION}/SHA256SUMS"
 
+  STAGING=$(mktemp -d)
+  trap 'rm -rf "$STAGING"' EXIT
+  BIN="$STAGING/${BIN_NAME}"
+  SOURCE_DIR="$STAGING/files"
+
   # --- Download binary ---
   echo "Downloading kioskctl v${VERSION} for ${ARCH}…"
-  if ! curl -fsSLo "/tmp/${BIN_NAME}" "$BIN_URL"; then
+  if ! curl -fsSLo "$BIN" "$BIN_URL"; then
     echo "Error: failed to download binary from $BIN_URL" >&2
     exit 1
   fi
 
   # --- Verify checksum ---
   echo "Verifying checksum…"
-  TMP_SUMS=$(mktemp)
-  if curl -fsSLo "$TMP_SUMS" "$CHECKSUMS_URL"; then
-    if ! grep -q "$BIN_NAME" "$TMP_SUMS" || \
-       ! (cd /tmp && sha256sum -c "$TMP_SUMS" 2>/dev/null) | grep -q "$BIN_NAME: OK"; then
-      echo "Error: SHA256 checksum mismatch for $BIN_NAME" >&2
-      rm -f "/tmp/${BIN_NAME}" "$TMP_SUMS"
-      exit 1
-    fi
-    rm -f "$TMP_SUMS"
-  else
+  if ! curl -fsSLo "$STAGING/SHA256SUMS" "$CHECKSUMS_URL"; then
     echo "Error: failed to download SHA256SUMS — aborting install." >&2
-    rm -f "/tmp/${BIN_NAME}"
     exit 1
   fi
+  if ! grep -q "$BIN_NAME" "$STAGING/SHA256SUMS" || \
+     ! (cd "$STAGING" && sha256sum -c --ignore-missing SHA256SUMS 2>/dev/null) | grep -q "$BIN_NAME: OK"; then
+    echo "Error: SHA256 checksum mismatch for $BIN_NAME" >&2
+    exit 1
+  fi
+  chmod 0755 "$BIN"
 
   # --- Download supporting-files tarball ---
-  if curl -fsSLo /tmp/kioskctl-files.tar.gz "$ARCHIVE_URL" 2>/dev/null; then
-    echo "Downloading supporting files …"
-    mkdir -p "$ARCHIVE_DIR"
-    tar -xzf /tmp/kioskctl-files.tar.gz -C "$ARCHIVE_DIR"
-    rm -f /tmp/kioskctl-files.tar.gz
+  echo "Downloading supporting files…"
+  if ! curl -fsSLo "$STAGING/kioskctl-files.tar.gz" "$ARCHIVE_URL"; then
+    echo "Error: failed to download supporting files from $ARCHIVE_URL" >&2
+    exit 1
   fi
-
-  # --- Install runtime packages ---
-  install_runtime_packages
-
-  BIN="/tmp/${BIN_NAME}"
+  mkdir "$SOURCE_DIR"
+  tar -xzf "$STAGING/kioskctl-files.tar.gz" -C "$SOURCE_DIR"
 fi
+
+# --- Validate the bundle before any account or file changes ---
+if [ ! -f "$BIN" ] || [ ! -x "$BIN" ] || ! "$BIN" --version >/dev/null 2>&1; then
+  echo "Error: invalid kioskctl binary $BIN (missing, not executable, or '--version' failed). Nothing was changed." >&2
+  exit 1
+fi
+
+COMPANION_FILES=(
+  examples/config.yaml
+  scripts/kioskctl-session
+  systemd/kioskctl-agent.service
+  systemd/kioskctl-browser.service
+  web/index.html
+  web/app.js
+  web/style.css
+)
+missing=""
+for file in "${COMPANION_FILES[@]}"; do
+  [ -f "$SOURCE_DIR/$file" ] || missing="$missing $file"
+done
+if [ -n "$missing" ]; then
+  echo "Error: required companion files missing from $SOURCE_DIR:$missing. Nothing was changed." >&2
+  exit 1
+fi
+
+# The config the Kiosk will run with: the existing one, or the shipped default.
+CONFIG=/etc/kioskctl/config.yaml
+EFFECTIVE_CONFIG=$CONFIG
+[ -f "$EFFECTIVE_CONFIG" ] || EFFECTIVE_CONFIG="$SOURCE_DIR/examples/config.yaml"
+if ! "$BIN" --config "$EFFECTIVE_CONFIG" check-config >/dev/null; then
+  echo "Error: $EFFECTIVE_CONFIG is not a valid kioskctl config. Nothing was changed." >&2
+  exit 1
+fi
+
+if ! PRINTED_CONFIG=$("$BIN" --config "$EFFECTIVE_CONFIG" print-config); then
+  echo "Error: could not read $EFFECTIVE_CONFIG with 'kioskctl print-config'. Nothing was changed." >&2
+  exit 1
+fi
+
+# state_dir VAR KEY DEFAULT — set VAR to a kiosk-owned directory from the config.
+# print-config emits YAML with two-space nesting; user_data_dir (browser) and
+# image_dir (screensaver) each occur once. The directory is handed to the Kiosk
+# Account, so it must be a subdirectory of /var/lib/kioskctl (outside plugins/)
+# or of the account home /var/lib/kiosk, reached without symlinks.
+state_dir() {
+  local -n _dir=$1
+  local key=$2 path part
+  _dir=$(sed -n "s/^  ${key#*.}: *//;T;s/^[\"']//;s/[\"']\$//;p;q" <<< "$PRINTED_CONFIG")
+  case "$_dir" in
+    ""|auto|"~"|null) _dir=$3 ;;
+  esac
+  _dir=${_dir%/}
+  case "$_dir/" in
+    */./*|*/../*|*//*) ;;
+    /var/lib/kioskctl/plugins/*) ;;
+    /var/lib/kioskctl/?*|/var/lib/kiosk/?*)
+      local -a parts
+      IFS=/ read -ra parts <<< "${_dir#/var/lib/}"
+      path=/var/lib
+      for part in "${parts[@]}"; do
+        path="$path/$part"
+        if [ -L "$path" ]; then
+          echo "Error: $key '$_dir' passes through the symlink $path. Nothing was changed." >&2
+          exit 1
+        fi
+      done
+      return 0 ;;
+  esac
+  echo "Error: $key '$_dir' is not supported: kiosk-owned state must be a subdirectory of /var/lib/kioskctl (not plugins/) or /var/lib/kiosk. Nothing was changed." >&2
+  exit 1
+}
+state_dir PROFILE_DIR browser.user_data_dir /var/lib/kioskctl/chromium
+state_dir SCREENSAVER_DIR screensaver.image_dir /var/lib/kioskctl/screensaver
+
+# A Fresh Install has neither account. Only then (or with --activate) does the
+# installer decide whether the Browser runs; Upgrades and reruns keep the choice.
+FRESH_INSTALL=false
+if ! id kiosk >/dev/null 2>&1 && ! id kioskctl >/dev/null 2>&1; then
+  FRESH_INSTALL=true
+fi
+
+# --- Install runtime packages ---
+install_runtime_packages
 
 # --- User / group ---
 STAMP="$(date +%Y%m%d-%H%M%S)"
@@ -215,34 +309,24 @@ for group in seat video render input audio; do
 done
 
 # Backup existing config
-[ ! -f /etc/kioskctl/config.yaml ] || cp -a /etc/kioskctl/config.yaml "/etc/kioskctl/config.yaml.backup-${STAMP}"
+[ ! -f "$CONFIG" ] || cp -a "$CONFIG" "${CONFIG}.backup-${STAMP}"
 
-# Create directories (ownership: kiosk group for data dirs)
-install -d -m 0755 "$TARGET/web" "$TARGET/scripts" /etc/kioskctl/plugins.d /var/lib/kiosk/screensaver /var/lib/kioskctl/plugins /run/kioskctl
-
-# --- Install supporting files (release-download mode) ---
-if [ -n "${KIOSKCTL_BINARY:-}" ]; then
-  # Local-binary mode — no tarball; files must come from elsewhere.
-  :
-else
-  # Extract the release tarball into the target directory.
-  mkdir -p "$TARGET"
-  tar -xzf "$ARCHIVE_DIR/../kioskctl-files.tar.gz" -C "$TARGET" 2>/dev/null || true
-fi
-
-# Install binary
+# --- Application files (root-owned) ---
+install -d -m 0755 "$TARGET" "$TARGET/web" "$TARGET/scripts" \
+  /etc/kioskctl /etc/kioskctl/plugins.d /etc/systemd/system \
+  /var/lib/kioskctl /var/lib/kioskctl/plugins /run/kioskctl
+install -m 0644 "$SOURCE_DIR/web/index.html" "$SOURCE_DIR/web/app.js" "$SOURCE_DIR/web/style.css" "$TARGET/web/"
+install -m 0755 "$SOURCE_DIR/scripts/kioskctl-session" "$TARGET/scripts/"
 install -m 0755 "$BIN" /usr/local/bin/kioskctl
 
-# Install default config if none exists
-if [ ! -f /etc/kioskctl/config.yaml ]; then
-  CONFIG_SRC="${KIOSKCTL_BINARY:+/dev/null}"
-  if [ -z "$CONFIG_SRC" ]; then
-    CONFIG_SRC="$ARCHIVE_DIR/examples/config.yaml"
-  fi
-  if [ -f "$CONFIG_SRC" ]; then
-    install -m 0640 -o root -g kiosk "$CONFIG_SRC" /etc/kioskctl/config.yaml
-  fi
+# Install default config if none exists: root-owned, readable by the Browser session.
+if [ ! -f "$CONFIG" ]; then
+  install -m 0640 -o root -g kiosk "$SOURCE_DIR/examples/config.yaml" "$CONFIG"
 fi
+
+# --- Kiosk-written state (owned by the Kiosk Account, not recursive) ---
+install -d -m 0700 -o kiosk -g kiosk "$PROFILE_DIR"
+install -d -m 0755 -o kiosk -g kiosk "$SCREENSAVER_DIR"
 
 # TLS certificates (self-signed, for local use only)
 CERT_DIR=/etc/kioskctl/tls
@@ -252,19 +336,30 @@ openssl req -x509 -newkey rsa:4096 -keyout "$CERT_DIR/server.key" -out "$CERT_DI
 chown -R root:kiosk "$CERT_DIR"
 
 echo "Verifying config..."
-/usr/local/bin/kioskctl --config /etc/kioskctl/config.yaml check-config
+/usr/local/bin/kioskctl --config "$CONFIG" check-config
 
 # --- Systemd units ---
-if [ -n "${KIOSKCTL_BINARY:-}" ]; then
-  # Local-binary mode — units must be provided by caller.
-  :
-else
-  install -m 0644 "$TARGET/systemd/kioskctl-agent.service" /etc/systemd/system/
-  install -m 0644 "$TARGET/systemd/kioskctl-browser.service" /etc/systemd/system/
+install -m 0644 "$SOURCE_DIR/systemd/kioskctl-agent.service" "$SOURCE_DIR/systemd/kioskctl-browser.service" /etc/systemd/system/
+systemctl daemon-reload
+
+# Start the Agent
+systemctl enable --now kioskctl-agent.service
+
+# Xwayland is optional: the Browser runs as a native Wayland client.
+if ! command -v Xwayland >/dev/null 2>&1; then
+  echo "Warning: Xwayland is not installed. Cage logs a harmless Xwayland error, and X11-only Launcher Apps cannot start. Install it with: sudo pacman -S xorg-xwayland" >&2
 fi
 
-# Start services
-systemctl enable --now kioskctl-agent.service
-systemctl enable --now kioskctl-browser.service
+# --- Browser activation ---
+if $ACTIVATE; then
+  echo "Activating kiosk mode and starting the Browser…"
+  /usr/local/bin/kioskctl --config "$CONFIG" enable
+  systemctl enable --now kioskctl-browser.service
+elif $FRESH_INSTALL; then
+  echo "The Browser is not started: kiosk mode is off until you configure and enable it."
+  echo "To activate: sudo kioskctl enable && sudo systemctl enable --now kioskctl-browser.service"
+else
+  echo "Kept the existing Browser activation state."
+fi
 
 echo "kioskctl installed. Backup suffix: $STAMP"

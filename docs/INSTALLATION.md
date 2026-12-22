@@ -9,8 +9,65 @@ sudo ./install.sh
 ```
 
 To install a CI-built binary: `KIOSKCTL_BINARY=/path/to/kioskctl sudo -E ./install.sh`.
+In this mode the installer takes the companion files (`examples/`, `scripts/`,
+`systemd/`, `web/`) from the directory that contains `install.sh`, so run it
+from a checkout or an unpacked release bundle.
 
-The installer creates the `kiosk` account/group, program/data/config directories, services, and `/usr/local/bin/kioskctl`. Existing program and config trees get timestamped backups.
+Before it changes any account or file, the installer checks that the binary
+runs (`kioskctl --version`), that every companion file is present, and that the
+config is valid. A failed check exits non-zero and changes nothing.
+
+The installer creates the `kiosk` account/group and deploys:
+
+| Path | Owner | Mode |
+|---|---|---|
+| `/usr/local/bin/kioskctl` | `root:root` | 0755 |
+| `/opt/kioskctl/web/{index.html,app.js,style.css}` | `root:root` | 0644 |
+| `/opt/kioskctl/scripts/kioskctl-session` | `root:root` | 0755 |
+| `/etc/systemd/system/kioskctl-{agent,browser}.service` | `root:root` | 0644 |
+| `/etc/kioskctl/config.yaml` (only when absent) | `root:kiosk` | 0640 |
+| `/etc/kioskctl/tls/` | `root:kiosk` | 0700 |
+| Browser profile, `browser.user_data_dir` (default `/var/lib/kioskctl/chromium`) | `kiosk:kiosk` | 0700 |
+| Screensaver images, `screensaver.image_dir` (default `/var/lib/kioskctl/screensaver`) | `kiosk:kiosk` | 0755 |
+
+Only those two state directories belong to the `kiosk` account, and only the
+directories themselves change owner (no recursive chown). Config, TLS material
+and application files stay root-owned. A configured profile or screensaver
+path must be a subdirectory of `/var/lib/kioskctl` (not `plugins/`) or of
+`/var/lib/kiosk`, reached without symlinks; any other path stops the install
+before anything is changed. The installer also stops, unchanged, if
+`kioskctl print-config` cannot read the config. An existing config gets a
+timestamped backup.
+
+### Install target
+
+The install target is fixed at `/opt/kioskctl`, because the systemd units
+hard-code it. Setting `KIOSKCTL_TARGET` to anything else makes the installer
+exit with an error before it changes anything. Custom targets are a planned
+feature.
+
+### Activating the kiosk
+
+A Fresh Install (neither the `kiosk` nor the legacy `kioskctl` account exists)
+starts the Agent, but leaves kiosk mode off and the Browser unit not enabled
+or started, so you can configure the Kiosk first. The installer prints the
+command that turns it on:
+
+```bash
+sudo kioskctl enable && sudo systemctl enable --now kioskctl-browser.service
+```
+
+To do it in one step, run `sudo ./install.sh --activate`. That enables kiosk
+mode first and then enables and starts the Browser. Without `--activate`, a
+rerun or Upgrade never changes the enabled/disabled choice.
+
+### Xwayland
+
+The Browser runs Chromium as a native Wayland client, so it does not need
+Xwayland. Install `xorg-xwayland` (`sudo pacman -S xorg-xwayland`) when a
+Launcher App is an X11-only program, or to silence Cage's harmless
+missing-Xwayland error in the journal. If Xwayland is missing, the installer
+prints a warning and still finishes.
 
 On systemd systems, the agent and browser services each create their own
 runtime directory at startup. Do not manually create `/run/user/<uid>` for the
