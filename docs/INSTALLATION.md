@@ -49,16 +49,18 @@ the installed files:
 - **Unchanged rerun:** all checksums match and the config, the TLS pair and
   the Browser profile and screensaver directories are in place. The installer
   deploys nothing, makes no config backup, leaves the account, TLS material and
-  data alone, and restarts no service. It prints `Unchanged rerun: …`.
-- **Upgrade:** any checksum differs, or one of those files or directories is
-  missing. The installer redeploys the files and units, runs
+  data alone, and restarts no service. It prints `Unchanged rerun: …`. With
+  `--activate` it still turns on kiosk mode and starts the Browser.
+- **Upgrade:** any checksum differs. A missing config, TLS pair, profile or
+  screensaver directory is handled the same way. The installer redeploys the files and units, runs
   `systemctl daemon-reload`, restarts the Agent, and restarts the Browser only
   if it is running (`systemctl try-restart`), so the enabled/disabled choice
   stays as it was.
 
 Before an Upgrade or a Legacy Account migration, the installer copies
 `/etc/kioskctl/config.yaml` to `config.yaml.backup-<timestamp>` only when the
-config differs from the newest existing backup. A config you have not edited
+config differs from the newest existing backup of that form (other file names
+are ignored). A config you have not edited
 since the last backup gets no new backup.
 
 The TLS pair `/etc/kioskctl/tls/server.crt` and `server.key` is generated

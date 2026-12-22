@@ -473,24 +473,31 @@ done
 
 # Back up the config before an Upgrade or migration, only when it differs from
 # the newest backup. The installer itself never rewrites an existing config.
+# Only the installer's own backup-YYYYmmdd-HHMMSS[-N] names count, ordered by
+# timestamp and then N (not by glob order, which puts -10 before -2).
 backup_config() {
-  local backup newest="" name n=1
+  local backup newest="" newest_key=-1 newest_n=-1 key n name
   [ -f "$CONFIG" ] || return 0
   for backup in "$CONFIG".backup-*; do
-    [ ! -f "$backup" ] || newest=$backup
+    [ -f "$backup" ] || continue
+    [[ ${backup#"$CONFIG".backup-} =~ ^([0-9]{8})-([0-9]{6})(-([0-9]+))?$ ]] || continue
+    key=$((10#${BASH_REMATCH[1]}${BASH_REMATCH[2]})) n=$((10#${BASH_REMATCH[4]:-0}))
+    if ((key > newest_key || (key == newest_key && n > newest_n))); then
+      newest=$backup newest_key=$key newest_n=$n
+    fi
   done
   if [ -n "$newest" ] && same_content "$CONFIG" "$newest"; then
     echo "Config unchanged since the backup $newest; no new backup."
     return 0
   fi
-  name="$CONFIG.backup-$STAMP"
+  name="$CONFIG.backup-$STAMP" n=1
   while [ -e "$name" ] || [ -L "$name" ]; do name="$CONFIG.backup-$STAMP-$((n++))"; done
   cp -a "$CONFIG" "$name"
   echo "Backed up the config to $name"
 }
 
 if $UNCHANGED; then
-  echo "Unchanged rerun: the installed binary, web assets, session script and units match this bundle. Nothing was deployed or backed up, and no service was restarted."
+  echo "Unchanged rerun: the installed binary, web assets, session script and units match this bundle. Nothing was deployed or backed up, and no service needs a restart."
 else
   backup_config
 

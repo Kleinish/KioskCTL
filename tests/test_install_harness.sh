@@ -443,7 +443,10 @@ readonly_calls='^(id|getent) |^kioskctl (--version|--config [^ ]+ (check-config|
 assert_as_snapshot() {
   diff -r "$work/before" "$root" || fail "$2: fake root changed"
   cmp -s "$work/owners-before" "$owners" || fail "$2: ownership changed: $(diff "$work/owners-before" "$owners")"
-  if grep -Ev "$1" "$work/calls"; then fail "$2: mutating or service call"; fi
+  local rc=0 extra
+  extra=$(grep -Ev "$1" "$work/calls") || rc=$?
+  ((rc < 2)) || fail "$2: grep failed"
+  [[ -z $extra ]] || fail "$2: mutating or service call: $extra"
 }
 count_backups() {
   local -a found
@@ -452,10 +455,13 @@ count_backups() {
   shopt -u nullglob
   echo "${#found[@]}"
 }
-newest_backup() {
-  local -a found
-  found=("$root"/etc/kioskctl/config.yaml.backup-*)
-  echo "${found[-1]}"
+# has_backup_of FILE: some installer backup is byte-identical to FILE.
+has_backup_of() {
+  local backup
+  for backup in "$root"/etc/kioskctl/config.yaml.backup-*; do
+    if cmp -s "$1" "$backup"; then return 0; fi
+  done
+  return 1
 }
 tls=/etc/kioskctl/tls
 
@@ -526,7 +532,8 @@ changed_bundle upgrade-browser-off web/app.js
 run_install
 [[ $status == 0 ]] || fail "Upgrade with the Browser off exited $status"
 refute_call "$browser_activation_call"
-[[ $(sed -n 's/^kioskctl-browser.service //p' "$root/systemd-state" | tail -n1) != active ]] || fail 'Upgrade started an inactive Browser'
+assert_call_order 'systemctl try-restart kioskctl-browser.service'
+if grep -qx 'kioskctl-browser.service active' "$root/systemd-state"; then fail 'Upgrade started an inactive Browser'; fi
 [[ ! -e $root/etc/kioskctl/kiosk.enabled ]] || fail 'Upgrade enabled kiosk mode'
 echo 'PASS an Upgrade does not start a Browser that was not running'
 
@@ -535,7 +542,7 @@ changed_bundle backups-1 web/app.js
 run_install
 [[ $status == 0 ]] || fail "first Upgrade exited $status"
 [[ $(count_backups) == 1 ]] || fail "first Upgrade made $(count_backups) backups, expected 1"
-cmp -s "$root/etc/kioskctl/config.yaml" "$(newest_backup)" || fail 'backup differs from the config'
+has_backup_of "$root/etc/kioskctl/config.yaml" || fail 'backup differs from the config'
 changed_bundle backups-2 web/style.css
 run_install
 [[ $status == 0 ]] || fail "second Upgrade exited $status"
@@ -545,7 +552,7 @@ changed_bundle backups-3 web/index.html
 run_install
 [[ $status == 0 ]] || fail "Upgrade after a config edit exited $status"
 [[ $(count_backups) == 2 ]] || fail "changed config: $(count_backups) backups, expected 2"
-cmp -s "$root/etc/kioskctl/config.yaml" "$(newest_backup)" || fail 'newest backup is not the edited config'
+has_backup_of "$root/etc/kioskctl/config.yaml" || fail 'edited config not backed up'
 changed_bundle backups-4 web/app.js
 run_install
 [[ $status == 0 ]] || fail "Upgrade after the backed-up edit exited $status"
@@ -604,3 +611,24 @@ for missing in tls profile; do
   assert_call_order 'systemctl daemon-reload' 'systemctl restart kioskctl-agent.service'
 done
 echo 'PASS a rerun with the TLS pair or profile directory missing recreates it and restarts the Agent'
+
+# The newest backup is chosen by timestamp and counter, ignoring other names.
+installed_root backup-order
+cfg=$root/etc/kioskctl/config.yaml
+printf 'older\n' > "$cfg.backup-20261201-000000-2"
+cp -a "$cfg" "$cfg.backup-20261201-000000-10"
+printf 'hand-made\n' > "$cfg.backup-zz-manual"
+changed_bundle backup-order web/app.js
+run_install
+[[ $status == 0 ]] || fail "Upgrade with seeded backups exited $status"
+[[ $(count_backups) == 3 ]] || fail 'newest backup misjudged: -10 is newer than -2, and hand-named files do not count'
+echo 'PASS the newest backup is chosen by timestamp and counter, not by name order'
+
+installed_root rerun-activate
+snapshot_rerun
+run_install --activate
+[[ $status == 0 ]] || fail "unchanged rerun with --activate exited $status"
+grep -q '^Unchanged rerun' "$work/output" || fail 'unchanged rerun with --activate not reported'
+assert_call_order 'kioskctl --config /etc/kioskctl/config.yaml enable' 'systemctl enable --now kioskctl-browser.service'
+refute_call '^(install|cp|chown|openssl) |^systemctl (daemon-reload|restart|try-restart) |kioskctl-agent'
+echo 'PASS an unchanged rerun with --activate only turns on kiosk mode and the Browser'
