@@ -7,7 +7,7 @@ use axum::{
     routing::{get, post},
 };
 use clap::{Parser, Subcommand};
-use kioskctl::{VERSION, browser, config, hardware, plugin, state::AppState, system};
+use kioskctl::{VERSION, browser, config, doctor, hardware, plugin, state::AppState, system};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -62,7 +62,9 @@ async fn main() -> Result<()> {
         Cmd::Doctor => {
             println!(
                 "{}",
-                serde_json::to_string_pretty(&diagnostics(&cfg).await)?
+                serde_json::to_string_pretty(
+                    &doctor::diagnostics(&cfg, &doctor::HostProbes::default()).await
+                )?
             );
             Ok(())
         }
@@ -575,34 +577,7 @@ async fn diag(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if !authorized(&headers, &c) {
         return deny();
     }
-    Json(diagnostics(&c).await).into_response()
-}
-async fn diagnostics(c: &Value) -> Value {
-    let audio = hardware::audio(c).await;
-    let display = hardware::display_diagnostics(c).await;
-    let browser_ready = browser::available(c).await;
-    let runtime = display
-        .get("runtime_dir")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let outputs = display
-        .get("outputs")
-        .and_then(Value::as_array)
-        .map(|v| !v.is_empty())
-        .unwrap_or(false);
-    let checks = vec![
-        json!({"id":"kiosk-user","ok":true,"message":format!("dedicated user {}",c.pointer("/system/kiosk_user").and_then(Value::as_str).unwrap_or("kiosk"))}),
-        json!({"id":"runtime-dir","ok":Path::new(runtime).exists(),"message":runtime}),
-        json!({"id":"browser-executable","ok":browser::executable(c).is_some(),"message":browser::executable(c).unwrap_or_else(||"unavailable".into())}),
-        json!({"id":"devtools","ok":browser_ready,"message":format!("127.0.0.1:{}",c.pointer("/browser/devtools_port").and_then(Value::as_u64).unwrap_or(9222))}),
-        json!({"id":"wayland-output","ok":outputs,"message":display.get("error").and_then(Value::as_str).unwrap_or("output detected")}),
-        json!({"id":"audio","ok":audio["available"],"message":audio["provider"].as_str().unwrap_or("no provider")}),
-    ];
-    let ok = checks
-        .iter()
-        .filter(|x| x.get("ok").and_then(Value::as_bool) == Some(true))
-        .count();
-    json!({"checks":checks,"summary":{"ok":ok,"warnings":checks.len()-ok},"browser":{"provider":c.pointer("/browser/provider").cloned().unwrap_or(json!("auto")),"version":Value::Null},"audio":audio,"display":display,"input_devices":[],"touch_mapping":{"enabled":false},"mqtt":{"enabled":c.pointer("/mqtt/enabled").and_then(Value::as_bool).unwrap_or(false),"connected":false,"host":c.pointer("/mqtt/host"),"port":c.pointer("/mqtt/port")},"plugins":{"homeassistant":c.pointer("/plugins/homeassistant").cloned().unwrap_or(json!({}))}})
+    Json(doctor::diagnostics(&c, &doctor::HostProbes::default()).await).into_response()
 }
 async fn reboot(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let c = s.config.read().await;
