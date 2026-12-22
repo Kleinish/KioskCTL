@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The installer deploys the complete application: binary, session script, web assets (index, script, stylesheet), systemd units and the default config. In local-binary mode it reads them from beside `install.sh`. It validates the binary, companion files and config before it changes any account or file.
+- The installer creates the configured Browser profile directory (default `/var/lib/kioskctl/chromium`) as `kiosk:kiosk` 0700 and the screensaver image directory as `kiosk:kiosk`. Config, TLS material and application files stay root-owned.
+- **Breaking:** A Fresh Install no longer starts the Browser. It prints the enable command, or use `install.sh --activate`. Reruns and Upgrades keep the existing enabled/disabled choice.
+- A non-default `KIOSKCTL_TARGET` is rejected before any change. A missing Xwayland produces a warning only.
 - Added `launcher` configuration for running a native/local graphical application in the kiosk session instead of Chromium.
 - Removed an unused `uuid` dependency so Rust 1.88 builds do not resolve a newer unsupported release.
 - Applied saved display transform and scale through `wlr-randr` when using the Display & Input settings.
