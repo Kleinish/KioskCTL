@@ -3,10 +3,11 @@
 //! pointed at fixtures in a temp dir.
 use kioskctl::{config, doctor};
 use serde_json::Value;
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::{fs, path::Path};
 
-/// A fake host: `dri/` for render nodes, an `os-release` file and a
-/// recording `pacman` that reports only the packages listed in `installed`.
+/// Fixtures for the probes: `dri/` for render nodes, an `os-release` file
+/// and `bin/pacman`, a link to the recording stub in `tests/doctor-fixtures`,
+/// which reports only the packages listed in `installed`.
 struct Host {
     dir: tempfile::TempDir,
 }
@@ -15,24 +16,10 @@ impl Host {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         fs::create_dir(dir.path().join("dri")).unwrap();
+        fs::create_dir(dir.path().join("bin")).unwrap();
         fs::write(dir.path().join("installed"), "").unwrap();
-        let pacman = dir.path().join("pacman");
-        let script = format!(
-            "#!/bin/sh\n\
-             echo \"$*\" >> '{log}'\n\
-             [ \"$1\" = -Q ] || exit 2\n\
-             shift\n\
-             rc=0\n\
-             for p in \"$@\"; do\n\
-               if grep -qx \"$p\" '{installed}'; then echo \"$p 1.0-1\";\n\
-               else echo \"error: package '$p' was not found\" >&2; rc=1; fi\n\
-             done\n\
-             exit $rc\n",
-            log = dir.path().join("pacman.log").display(),
-            installed = dir.path().join("installed").display(),
-        );
-        fs::write(&pacman, script).unwrap();
-        fs::set_permissions(&pacman, fs::Permissions::from_mode(0o755)).unwrap();
+        let stub = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/doctor-fixtures/pacman");
+        std::os::unix::fs::symlink(stub, dir.path().join("bin/pacman")).unwrap();
         Host { dir }
     }
     fn arch(self) -> Self {
@@ -55,7 +42,7 @@ impl Host {
         doctor::HostProbes {
             render_dir: p.join("dri"),
             os_release: p.join("os-release"),
-            pacman: p.join("pacman"),
+            query_dir: Some(p.join("bin")),
         }
     }
     fn pacman_calls(&self) -> Vec<String> {
@@ -111,7 +98,7 @@ async fn mesa_present_passes_without_a_warning() {
     let gpu = check(&report, "gpu-driver");
     assert_eq!(gpu["ok"], true, "{gpu:#}");
     assert!(!message(gpu).contains("pacman"), "{gpu:#}");
-    assert!(gpu.get("fix").is_none_or(Value::is_null), "{gpu:#}");
+    assert!(gpu["fix"].is_null(), "{gpu:#}");
 }
 
 #[tokio::test]
@@ -165,6 +152,19 @@ async fn quoted_arch_id_is_recognised() {
 }
 
 #[tokio::test]
+async fn arch_linux_arm_uses_the_arch_entry() {
+    // The installer's `^ID=arch` check accepts Arch Linux ARM too.
+    let host = Host::new()
+        .os_release("ID=archarm\nID_LIKE=arch\n")
+        .render_node();
+    let report = host.report().await;
+    assert_eq!(
+        check(&report, "gpu-driver")["fix"],
+        "sudo pacman -S --needed mesa"
+    );
+}
+
+#[tokio::test]
 async fn unreadable_os_release_gets_the_generic_mesa_message() {
     let host = Host::new().render_node(); // no os-release file at all
     let report = host.report().await;
@@ -177,7 +177,7 @@ async fn unreadable_os_release_gets_the_generic_mesa_message() {
 #[tokio::test]
 async fn arch_without_a_working_package_query_gets_the_generic_message() {
     let host = Host::new().arch().render_node();
-    fs::remove_file(host.dir.path().join("pacman")).unwrap();
+    fs::remove_file(host.dir.path().join("bin/pacman")).unwrap();
     let report = host.report().await;
     let gpu = check(&report, "gpu-driver");
     assert_eq!(gpu["ok"], false, "{gpu:#}");
@@ -188,10 +188,9 @@ async fn arch_without_a_working_package_query_gets_the_generic_message() {
 #[tokio::test]
 async fn failing_package_query_is_not_read_as_installed() {
     let host = Host::new().arch().render_node().installed(&["mesa"]);
-    let pacman = host.dir.path().join("pacman");
     fs::write(
-        &pacman,
-        "#!/bin/sh\necho 'error: could not open database' >&2\nexit 1\n",
+        host.dir.path().join("query-error"),
+        "error: could not open database\n",
     )
     .unwrap();
     let report = host.report().await;
@@ -199,6 +198,19 @@ async fn failing_package_query_is_not_read_as_installed() {
     assert_eq!(gpu["ok"], false, "{gpu:#}");
     assert!(message(gpu).contains(GENERIC), "{gpu:#}");
     assert!(message(gpu).contains("could not open database"), "{gpu:#}");
+}
+
+#[tokio::test]
+async fn hanging_package_query_times_out_as_not_checked() {
+    let host = Host::new().arch().render_node().installed(&["mesa"]);
+    fs::write(host.dir.path().join("query-hangs"), "").unwrap();
+    let started = std::time::Instant::now();
+    let report = host.report().await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    let gpu = check(&report, "gpu-driver");
+    assert_eq!(gpu["ok"], false, "{gpu:#}");
+    assert!(message(gpu).contains("did not answer"), "{gpu:#}");
+    assert!(message(gpu).contains(GENERIC), "{gpu:#}");
 }
 
 #[tokio::test]
@@ -222,7 +234,7 @@ async fn package_query_is_read_only() {
         Host::new().arch().render_node().installed(&["mesa"]),
     ] {
         host.report().await;
-        assert_eq!(host.pacman_calls(), vec!["-Q mesa"]);
+        assert_eq!(host.pacman_calls(), vec!["-T mesa"]);
     }
     let other = Host::new().os_release("ID=fedora\n").render_node();
     other.report().await;
@@ -258,25 +270,6 @@ async fn existing_checks_are_unchanged_and_gpu_driver_comes_last() {
     let kiosk_user = check(&report, "kiosk-user");
     assert_eq!(kiosk_user["ok"], true);
     assert_eq!(kiosk_user["message"], "dedicated user kiosk");
-}
-
-#[test]
-fn a_new_distro_is_one_table_entry() {
-    // A hypothetical entry, fed through the same decision as the Arch one.
-    let debian = doctor::DistroDrivers {
-        id: "debian",
-        gpu: &["mesa-vulkan-drivers", "libgl1-mesa-dri"],
-        install: "sudo apt-get install",
-    };
-    let gpu = doctor::gpu_driver_decision(
-        true,
-        Some(&debian),
-        Some(&doctor::Packages::Missing(vec!["libgl1-mesa-dri"])),
-    );
-    assert_eq!(gpu["ok"], false);
-    assert_eq!(gpu["fix"], "sudo apt-get install libgl1-mesa-dri");
-    let arch: Vec<&str> = doctor::DISTROS.iter().map(|d| d.id).collect();
-    assert_eq!(arch, ["arch"], "only Arch is filled in (ADR 0001)");
 }
 
 #[test]

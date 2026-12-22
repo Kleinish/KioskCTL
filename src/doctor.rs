@@ -1,9 +1,12 @@
 //! `kioskctl doctor`: the diagnostics report and its checks.
 use crate::{browser, hardware};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-/// The host probes the Driver checks read. Every field points at a real host
+/// The host probes the Driver checks read. Every field points at the real
 /// location by default and can be pointed at fixtures in tests.
 #[derive(Debug, Clone)]
 pub struct HostProbes {
@@ -11,8 +14,8 @@ pub struct HostProbes {
     pub render_dir: PathBuf,
     /// The OS release file (`ID=` names the distro).
     pub os_release: PathBuf,
-    /// The pacman executable, used only for the read-only `pacman -Q` query.
-    pub pacman: PathBuf,
+    /// Where the distro's package query program is found; `None` uses `PATH`.
+    pub query_dir: Option<PathBuf>,
 }
 
 impl Default for HostProbes {
@@ -20,40 +23,48 @@ impl Default for HostProbes {
         HostProbes {
             render_dir: "/dev/dri".into(),
             os_release: "/etc/os-release".into(),
-            pacman: "pacman".into(),
+            query_dir: None,
         }
     }
 }
 
-/// The GPU and audio packages for one distro, and how to install them.
-/// Adding a distro is one entry in [`DISTROS`]; the check logic does not change.
-#[derive(Debug)]
-pub struct DistroDrivers {
-    /// The `ID=` value from the OS release.
-    pub id: &'static str,
+/// The GPU Driver packages for one distro, how to query them and how to
+/// install them. Adding a distro is one entry in [`DISTROS`].
+struct DistroDrivers {
+    /// `ID=` values from the OS release that use this entry.
+    ids: &'static [&'static str],
     /// Packages that make up the GPU Driver.
-    pub gpu: &'static [&'static str],
+    gpu: &'static [&'static str],
+    /// Read-only query: given the packages, exits 0 when all are installed,
+    /// or `query_missing_status` and prints the missing ones, one per line.
+    query: &'static [&'static str],
+    query_missing_status: i32,
     /// The install command; the missing packages are appended.
-    pub install: &'static str,
+    install: &'static str,
 }
 
-/// Driver packages by distro. Only Arch is filled in (ADR 0001).
-pub const DISTROS: &[DistroDrivers] = &[DistroDrivers {
-    id: "arch",
+/// Driver packages by distro. Only Arch is filled in (ADR 0001); like the
+/// installer's `^ID=arch` check it covers Arch Linux ARM (`ID=archarm`).
+/// `pacman -T` (deptest) also accepts providers such as `mesa-git`.
+const DISTROS: &[DistroDrivers] = &[DistroDrivers {
+    ids: &["arch", "archarm"],
     gpu: &["mesa"],
+    query: &["pacman", "-T"],
+    query_missing_status: 127,
     install: "sudo pacman -S --needed",
 }];
 
+const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// What the package query found for a distro's Driver packages.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Packages {
+enum PackageQuery {
     Installed,
     Missing(Vec<&'static str>),
-    /// The query could not run (no pacman, unexpected error).
+    /// The query could not run or gave an unexpected answer.
     Unknown(String),
 }
 
-/// The ID of the distro in an OS release file, if it can be read.
+/// The ID of the distro in an OS release file, if there is one.
 fn distro_id(os_release: &str) -> Option<&str> {
     os_release.lines().find_map(|line| {
         line.strip_prefix("ID=")
@@ -72,72 +83,92 @@ fn has_render_node(dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Read-only package query: `pacman -Q <pkgs>`. pacman prints
-/// `error: package 'x' was not found` on stderr for each missing package.
-async fn query_packages(pacman: &Path, pkgs: &'static [&'static str]) -> Packages {
-    let out = match tokio::process::Command::new(pacman)
-        .arg("-Q")
-        .args(pkgs)
+async fn query_packages(distro: &DistroDrivers, query_dir: Option<&Path>) -> PackageQuery {
+    let (name, args) = distro.query.split_first().expect("query has a program");
+    let program = query_dir.map_or_else(|| PathBuf::from(name), |d| d.join(name));
+    let mut cmd = tokio::process::Command::new(&program);
+    cmd.args(args)
+        .args(distro.gpu)
         .stdin(std::process::Stdio::null())
-        .output()
-        .await
-    {
-        Ok(out) => out,
-        Err(e) => return Packages::Unknown(format!("cannot run {}: {e}", pacman.display())),
+        .kill_on_drop(true);
+    let out = match tokio::time::timeout(QUERY_TIMEOUT, cmd.output()).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => return PackageQuery::Unknown(format!("cannot run {name}: {e}")),
+        Err(_) => return PackageQuery::Unknown(format!("{name} did not answer")),
     };
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let missing: Vec<&'static str> = pkgs
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let missing: Vec<&'static str> = distro
+        .gpu
         .iter()
         .copied()
-        .filter(|p| stderr.contains(&format!("package '{p}' was not found")))
+        .filter(|p| stdout.lines().any(|l| l.trim() == *p))
         .collect();
-    if out.status.success() && missing.is_empty() {
-        Packages::Installed
-    } else if !missing.is_empty() {
-        Packages::Missing(missing)
-    } else {
-        Packages::Unknown(format!("pacman -Q failed: {}", stderr.trim()))
+    match out.status.code() {
+        Some(0) => PackageQuery::Installed,
+        Some(c) if c == distro.query_missing_status && !missing.is_empty() => {
+            PackageQuery::Missing(missing)
+        }
+        _ => PackageQuery::Unknown(format!(
+            "{} failed: {}",
+            distro.query.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
     }
 }
 
 /// The GPU Driver decision: a pure function over the probe results.
-pub fn gpu_driver_decision(
+fn gpu_driver_decision(
     render_node: bool,
     distro: Option<&DistroDrivers>,
-    packages: Option<&Packages>,
+    packages: Option<&PackageQuery>,
 ) -> Value {
     const ID: &str = "gpu-driver";
     const GENERIC: &str = "install a Mesa provider with your distribution's package manager";
+    let warn =
+        |message: String, fix: Value| json!({"id":ID,"ok":false,"message":message,"fix":fix});
     if !render_node {
-        return json!({"id":ID,"ok":false,"message":"no GPU render node (/dev/dri/renderD*): the kernel exposes no GPU to this machine; check the hardware, the kernel driver and firmware","fix":Value::Null});
+        return warn(
+            "no GPU render node (/dev/dri/renderD*): the kernel exposes no GPU on this Kiosk; check the hardware, the kernel module and firmware".into(),
+            Value::Null,
+        );
     }
     let (Some(distro), Some(packages)) = (distro, packages) else {
-        return json!({"id":ID,"ok":false,"message":format!("GPU Driver not checked on this distribution: {GENERIC}"),"fix":Value::Null});
+        return warn(
+            format!("GPU Driver not checked on this distribution: {GENERIC}"),
+            Value::Null,
+        );
     };
     match packages {
-        Packages::Installed => {
-            json!({"id":ID,"ok":true,"message":format!("GPU Driver installed: {}", distro.gpu.join(" "))})
+        PackageQuery::Installed => {
+            json!({"id":ID,"ok":true,"message":format!("GPU Driver installed: {}", distro.gpu.join(" ")),"fix":Value::Null})
         }
-        Packages::Missing(missing) => {
+        PackageQuery::Missing(missing) => {
             let fix = format!("{} {}", distro.install, missing.join(" "));
-            json!({"id":ID,"ok":false,"message":format!("GPU Driver missing: {} not installed. Fix: {fix}", missing.join(" ")),"fix":fix})
+            warn(
+                format!(
+                    "GPU Driver missing: {} not installed. Fix: {fix}",
+                    missing.join(" ")
+                ),
+                json!(fix),
+            )
         }
-        Packages::Unknown(why) => {
-            json!({"id":ID,"ok":false,"message":format!("GPU Driver not checked ({why}): {GENERIC}"),"fix":Value::Null})
-        }
+        PackageQuery::Unknown(why) => warn(
+            format!("GPU Driver not checked ({why}): {GENERIC}"),
+            Value::Null,
+        ),
     }
 }
 
 /// Probe the host and decide the GPU Driver check. Never installs anything.
-pub async fn gpu_driver_check(probes: &HostProbes) -> Value {
+async fn gpu_driver_check(probes: &HostProbes) -> Value {
     let render_node = has_render_node(&probes.render_dir);
     let os_release = std::fs::read_to_string(&probes.os_release).ok();
     let distro = os_release
         .as_deref()
         .and_then(distro_id)
-        .and_then(|id| DISTROS.iter().find(|d| d.id == id));
+        .and_then(|id| DISTROS.iter().find(|d| d.ids.contains(&id)));
     let packages = match (render_node, distro) {
-        (true, Some(d)) => Some(query_packages(&probes.pacman, d.gpu).await),
+        (true, Some(d)) => Some(query_packages(d, probes.query_dir.as_deref()).await),
         _ => None,
     };
     gpu_driver_decision(render_node, distro, packages.as_ref())
