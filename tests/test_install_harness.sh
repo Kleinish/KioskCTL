@@ -12,7 +12,7 @@ mounts=()
 for dir in /lib /lib64 /usr/lib /usr/lib64; do
   [[ ! -d $dir ]] || mounts+=(--ro-bind "$dir" "$dir")
 done
-for cmd in bash cp date sed; do mounts+=(--ro-bind "$(type -P "$cmd")" "/bin/$cmd"); done
+for cmd in bash cp date mv sed; do mounts+=(--ro-bind "$(type -P "$cmd")" "/bin/$cmd"); done
 for cmd in id getent install; do mounts+=(--ro-bind "$(type -P "$cmd")" "/helpers/$cmd"); done
 for cmd in id getent install groupadd useradd groupmod usermod systemctl loginctl openssl chown pacman; do
   mounts+=(--ro-bind "$PWD/tests/install-harness/stub.sh" "/bin/$cmd")
@@ -267,14 +267,152 @@ diff -r "$work/before" "$root"
 if grep -Ev '^(id|getent) ' "$work/calls"; then echo 'Unexpected conflict call' >&2; exit 1; fi
 echo 'PASS both accounts: no mutations or service calls'
 
-new_root migration
-printf 'kioskctl:x:716:825::/var/lib/kioskctl:/bin/bash\n' >> "$etc/passwd"
-printf 'kioskctl:x:825:\n' >> "$etc/group"
+# --- Legacy Account migration ----------------------------------------------
+# A machine set up by the 0.6.0 installer: kioskctl (716:825) with home
+# /var/lib/kioskctl, which is also the data directory, a saved config, a
+# supplementary group the installer does not manage, and both units running.
+legacy_root() {
+  new_root "$1"
+  printf 'kioskctl:x:716:825::/var/lib/kioskctl:/usr/sbin/nologin\n' >> "$etc/passwd"
+  printf 'kioskctl:x:825:\nvideo:x:985:kioskctl\nkioskdata:x:990:operator,kioskctl\n' >> "$etc/group"
+  local data=$root/var/lib/kioskctl
+  mkdir -p "$data/chromium/Default" "$data/screensaver" "$data/plugins/digital-signage/assets" "$etc/kioskctl"
+  printf '{"homepage":"https://saved.example"}\n' > "$data/chromium/Default/Preferences"
+  printf 'slide\n' > "$data/screensaver/slide1.jpg"
+  printf 'asset\n' > "$data/plugins/digital-signage/assets/a.png"
+  printf 'browser:\n  url: https://saved.example\n' > "$etc/kioskctl/config.yaml"
+  printf '716:825 -R /var/lib/kioskctl\nroot:825 - /etc/kioskctl/config.yaml\n' >> "$owners"
+  printf 'kioskctl-agent.service active\nkioskctl-browser.service active\n' > "$root/systemd-state"
+  rm -rf "$work/legacy-data"
+  cp -a "$data" "$work/legacy-data"
+  cp -a "$etc/kioskctl/config.yaml" "$work/legacy-config"
+  # Per-user settings that live in $HOME, e.g. the saved audio device.
+  mkdir -p "$data/.local/state/wireplumber" "$data/.pki/nssdb"
+  printf 'default.audio.sink=hdmi\n' > "$data/.local/state/wireplumber/default-nodes"
+  printf 'cert\n' > "$data/.pki/nssdb/cert9.db"
+}
+# Every owner recorded in the ledger resolves to an account or group by name or number.
+assert_no_orphan_owner() {
+  local spec recursive dest
+  while read -r spec recursive dest; do
+    grep -qE "^${spec%%:*}:|^[^:]*:[^:]*:${spec%%:*}:" "$etc/passwd" || fail "$dest owned by unknown user ${spec%%:*}"
+    grep -qE "^${spec#*:}:|^[^:]*:[^:]*:${spec#*:}:" "$etc/group" || fail "$dest owned by unknown group ${spec#*:}"
+  done < "$owners"
+}
+refute_call_between() {  # first-call last-call regex
+  local line inside=false
+  while IFS= read -r line; do
+    [[ $line != "$1" ]] || inside=true
+    [[ $line != "$2" ]] || return 0
+    if $inside && [[ $line =~ $3 ]]; then fail "'$line' ran between '$1' and '$2'"; fi
+  done < "$work/calls"
+  fail "'$2' never ran"
+}
+service_start_call='^(systemctl (start|restart|enable)|kioskctl .*enable$)'
+
+legacy_root migration
 run_install
-[[ $status == 0 ]]
+[[ $status == 0 ]] || fail "migration exited $status"
 assert_call_order 'systemctl stop kioskctl-agent.service kioskctl-browser.service' \
-  'usermod -l kiosk -d /var/lib/kiosk -m kioskctl' 'groupmod -n kiosk kioskctl' \
-  'chown -R 716:825 /var/lib/kiosk'
-grep -q '^kiosk:x:716:825:' "$etc/passwd"
-grep -q '^kiosk:x:825:' "$etc/group"
-echo 'PASS migration: legacy UID and GID retained'
+  'systemctl is-active kioskctl-agent.service' 'systemctl is-active kioskctl-browser.service' \
+  'usermod -l kiosk -d /var/lib/kiosk -s /usr/sbin/nologin kioskctl' 'groupmod -n kiosk kioskctl' \
+  'install -m 0644 /src/systemd/kioskctl-agent.service /src/systemd/kioskctl-browser.service /etc/systemd/system/' \
+  'systemctl daemon-reload' 'systemctl enable --now kioskctl-agent.service' 'systemctl start kioskctl-browser.service'
+refute_call_between 'systemctl stop kioskctl-agent.service kioskctl-browser.service' 'systemctl daemon-reload' "$service_start_call"
+echo 'PASS migration order: stop, verified stop, rename, deploy, daemon-reload, start'
+
+grep -qx 'kiosk:x:716:825::/var/lib/kiosk:/usr/sbin/nologin' "$etc/passwd" || fail 'UID, GID or home not as expected'
+grep -qx 'kiosk:x:825:' "$etc/group" || fail 'group not renamed with its GID'
+grep -qx 'video:x:985:kiosk' "$etc/group" || fail 'video membership lost'
+grep -qx 'kioskdata:x:990:operator,kiosk' "$etc/group" || fail 'unmanaged supplementary group membership lost'
+if grep -n kioskctl "$etc/passwd" "$etc/group"; then fail 'Legacy Account name left in the account database'; fi
+diff -r "$work/legacy-data" "$root/var/lib/kioskctl" || fail 'data in /var/lib/kioskctl changed'
+[[ $(< "$root/var/lib/kiosk/.local/state/wireplumber/default-nodes") == default.audio.sink=hdmi ]] \
+  || fail 'home settings not at the new home'
+[[ -f $root/var/lib/kiosk/.pki/nssdb/cert9.db ]] || fail 'home certificate store not at the new home'
+# (mv keeps each entry's inode and owner; the path-based ledger cannot follow a move.)
+refute_call '^chown .*/var/lib/kiosk'
+cmp -s "$work/legacy-config" "$etc/kioskctl/config.yaml" || fail 'saved config changed'
+assert_file 716:825 700 /var/lib/kiosk
+echo 'PASS migration keeps UID/GID, supplementary groups, saved settings and data'
+
+assert_no_orphan_owner
+[[ $(owner_of /var/lib/kioskctl/chromium/Default/Preferences) == 716:825 ]] || fail 'profile data changed owner'
+assert_file kiosk:kiosk 700 /var/lib/kioskctl/chromium
+refute_call '^chown -R [^ ]+ /(var/lib|run)'
+echo 'PASS migration leaves no path owned by an orphan ID and no recursive chown of state'
+
+legacy_root migration-browser-off
+printf 'kioskctl-browser.service inactive\n' >> "$root/systemd-state"
+run_install
+[[ $status == 0 ]] || fail "migration with the Browser off exited $status"
+assert_call_order 'systemctl stop kioskctl-agent.service' 'usermod -l kiosk -d /var/lib/kiosk -s /usr/sbin/nologin kioskctl'
+refute_call "$browser_activation_call"
+echo 'PASS migration does not start a Browser that was not running'
+
+legacy_root migration-stop-fails
+bwrap_binds=(--ro-bind "$stub" /fixture/systemctl-stop-fails)
+run_install
+[[ $status != 0 ]] || fail 'failed stop ignored'
+grep -q "nothing was renamed" "$work/output" || fail 'failed stop: no state reported'
+grep -q '^Recover: ' "$work/output" || fail 'failed stop: no recovery information'
+grep -qF 'sudo systemctl start kioskctl-agent.service kioskctl-browser.service' "$work/output" || fail 'failed stop: no restart command'
+refute_call '^(usermod|groupmod|chown|install) '
+grep -q '^kioskctl:x:716:825:' "$etc/passwd" || fail 'account changed after a failed stop'
+echo 'PASS a failing systemctl stop aborts before the rename with recovery information'
+
+legacy_root migration-stop-unverified
+bwrap_binds=(--ro-bind "$stub" /fixture/systemctl-stop-leaves-active)
+run_install
+[[ $status != 0 ]] || fail 'unit still active after stop ignored'
+grep -q "kioskctl-agent.service is 'active' after the stop" "$work/output" || fail 'running unit not named'
+grep -q '^Recover: ' "$work/output" || fail 'unverified stop: no recovery information'
+refute_call '^(usermod|groupmod|chown|install) '
+echo 'PASS a unit still running after the stop aborts before the rename'
+
+legacy_root migration-start-fails
+bwrap_binds=(--ro-bind "$stub" /fixture/systemctl-start-fails)
+run_install
+[[ $status != 0 ]] || fail 'failed start ignored'
+grep -q 'starting the Agent failed' "$work/output" || fail 'failed start not reported'
+grep -q "already migrated to 'kiosk'" "$work/output" || fail 'failed start: no state reported'
+grep -q '^Recover: ' "$work/output" || fail 'failed start: no recovery information'
+grep -q '^kiosk:x:716:825:' "$etc/passwd" || fail 'migration not completed before the start'
+if grep -q 'To run the previous setup' "$work/output"; then fail 'old setup offered after the rename'; fi
+grep -qF 'running before the migration: kioskctl-agent.service kioskctl-browser.service' "$work/output" \
+  || fail 'failed start: units to bring back not named'
+echo 'PASS a failing start exits non-zero with recovery information'
+
+legacy_root migration-midway-fails
+bwrap_binds=(--ro-bind "$stub" /fixture/openssl-fails)
+run_install
+[[ $status == 1 ]] || fail "failure after the rename exited $status"
+grep -q 'failed at line [0-9]* during the migration' "$work/output" || fail 'mid-migration failure not reported'
+grep -q "units are stopped and the account is renamed to 'kiosk'" "$work/output" || fail 'mid-migration: no state reported'
+grep -q '^Recover: ' "$work/output" || fail 'mid-migration: no recovery information'
+if grep -q 'To run the previous setup' "$work/output"; then fail 'old setup offered after the rename'; fi
+refute_call "$service_start_call"
+echo 'PASS a failure between the rename and the start reports the state and recovery'
+
+legacy_root new-home-exists
+mkdir "$root/var/lib/kiosk"
+: > "$owners"
+snapshot
+run_install
+[[ $status == 2 ]] || fail "existing /var/lib/kiosk: exited $status"
+grep -q '/var/lib/kiosk already exists' "$work/output" || fail 'existing new home not reported'
+assert_unchanged
+echo 'PASS an existing /var/lib/kiosk stops the migration before any change'
+
+legacy_root kiosk-group-conflict
+printf 'kiosk:x:900:\n' >> "$etc/group"
+: > "$owners"
+snapshot
+run_install
+[[ $status == 2 ]] || fail "existing kiosk group: exited $status"
+grep -q "'kiosk' group already exists" "$work/output" || fail 'group conflict not reported'
+assert_unchanged
+echo 'PASS an existing kiosk group stops the migration before any change'
+
+if grep -nE 'systemctl (stop|start)[^#]*\|\| *(true|:)' install.sh; then fail 'stop/start errors suppressed'; fi
+echo 'PASS no error suppression around stop/start'

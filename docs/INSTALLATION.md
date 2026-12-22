@@ -39,6 +39,34 @@ before anything is changed. The installer also stops, unchanged, if
 `kioskctl print-config` cannot read the config. An existing config gets a
 timestamped backup.
 
+### Migrating from the Legacy Account
+
+If the Kiosk has the legacy `kioskctl` account and no `kiosk` account, the
+installer renames it in place, in this order, and prints each step:
+
+1. Stops the running `kioskctl-agent` and `kioskctl-browser` units and checks
+   that both are inactive.
+2. Renames the user and group to `kiosk` with `usermod -l` / `groupmod -n`.
+   The numeric UID and GID and the supplementary group memberships stay the
+   same, so every file the old account owned now belongs to `kiosk`.
+3. Sets the account home to `/var/lib/kiosk` (a new `kiosk` 0700 directory)
+   and moves the per-user settings there: the hidden entries of the old home,
+   such as `.config`, `.local/state` (saved audio device) and `.pki`. The old
+   home `/var/lib/kioskctl` is also the data directory, so the rest of it is
+   **not** moved: the Browser profile, screensaver images and plugin data stay
+   where the config points. Moved entries keep their owner.
+4. Deploys the new files and units, runs `systemctl daemon-reload`, and starts
+   the Agent, plus the Browser if it was running before.
+
+Before it stops anything, the installer checks that the rename can work: the
+`kioskctl` account's primary group must be the `kioskctl` group, no `kiosk`
+group may exist, and `/var/lib/kiosk` must not exist yet. If both the `kiosk` and `kioskctl` accounts exist,
+it stops without changing anything.
+
+If a stop, start or any step in between fails, the installer exits non-zero
+and prints the state of the Kiosk (for example, "nothing was renamed"), the
+units that were running before, and how to recover.
+
 ### Install target
 
 The install target is fixed at `/opt/kioskctl`, because the systemd units
