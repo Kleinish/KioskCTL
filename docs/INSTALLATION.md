@@ -26,7 +26,7 @@ The installer creates the `kiosk` account/group and deploys:
 | `/opt/kioskctl/scripts/kioskctl-session` | `root:root` | 0755 |
 | `/etc/systemd/system/kioskctl-{agent,browser}.service` | `root:root` | 0644 |
 | `/etc/kioskctl/config.yaml` (only when absent) | `root:kiosk` | 0640 |
-| `/etc/kioskctl/tls/` | `root:kiosk` | 0700 |
+| `/etc/kioskctl/tls/` (`server.crt` + `server.key`, generated only when both are absent) | `root:kiosk` | 0700 |
 | Browser profile, `browser.user_data_dir` (default `/var/lib/kioskctl/chromium`) | `kiosk:kiosk` | 0700 |
 | Screensaver images, `screensaver.image_dir` (default `/var/lib/kioskctl/screensaver`) | `kiosk:kiosk` | 0755 |
 
@@ -36,8 +36,37 @@ and application files stay root-owned. A configured profile or screensaver
 path must be a subdirectory of `/var/lib/kioskctl` (not `plugins/`) or of
 `/var/lib/kiosk`, reached without symlinks; any other path stops the install
 before anything is changed. The installer also stops, unchanged, if
-`kioskctl print-config` cannot read the config. An existing config gets a
-timestamped backup.
+`kioskctl print-config` cannot read the config. The installer never rewrites
+an existing config; see [Rerunning and upgrading](#rerunning-and-upgrading)
+for when it makes a backup.
+
+### Rerunning and upgrading
+
+Rerunning the installer is safe. It compares the SHA-256 checksums of the
+binary, web assets, session script and both systemd units in the bundle with
+the installed files:
+
+- **Unchanged rerun:** all checksums match and the config, the TLS pair and
+  the Browser profile and screensaver directories are in place. The installer
+  deploys nothing, makes no config backup, leaves the account, TLS material and
+  data alone, and restarts no service. It prints `Unchanged rerun: …`.
+- **Upgrade:** any checksum differs, or one of those files or directories is
+  missing. The installer redeploys the files and units, runs
+  `systemctl daemon-reload`, restarts the Agent, and restarts the Browser only
+  if it is running (`systemctl try-restart`), so the enabled/disabled choice
+  stays as it was.
+
+Before an Upgrade or a Legacy Account migration, the installer copies
+`/etc/kioskctl/config.yaml` to `config.yaml.backup-<timestamp>` only when the
+config differs from the newest existing backup. A config you have not edited
+since the last backup gets no new backup.
+
+The TLS pair `/etc/kioskctl/tls/server.crt` and `server.key` is generated
+(self-signed) only when both files are absent. An existing complete pair,
+including one you supplied, is kept byte for byte, with its owner and mode. If
+only one of the two files exists, the installer stops before it changes
+anything and names the missing file: restore it, or move the lone file aside to
+get a new self-signed pair.
 
 ### Migrating from the Legacy Account
 
