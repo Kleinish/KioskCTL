@@ -282,17 +282,32 @@ if ! id kiosk >/dev/null 2>&1 && id kioskctl >/dev/null 2>&1; then
     echo "Error: a 'kiosk' group already exists next to the 'kioskctl' account, so the group cannot be renamed. Resolve the conflict before installing. Nothing was changed." >&2
     exit 2
   fi
+  if [ -e /var/lib/kiosk ] || [ -L /var/lib/kiosk ]; then
+    echo "Error: /var/lib/kiosk already exists, so it cannot become the new home of the 'kioskctl' account. Move it aside before installing. Nothing was changed." >&2
+    exit 2
+  fi
 fi
 
-# Report a failed Legacy Account migration step: what state the machine is in
-# and how to recover. Called only after the units may have been stopped.
+# Where to look when a stop, start or migration step fails.
+diagnose_hint() {
+  local unit journal=()
+  for unit in "${KIOSK_UNITS[@]}"; do journal+=(-u "$unit"); done
+  echo "check 'systemctl status ${KIOSK_UNITS[*]}' and 'journalctl -b ${journal[*]}'"
+}
+
+# Report a failed Legacy Account migration step: the Kiosk's state and how to
+# recover. Called only once the units may have been stopped. Until the rename
+# starts, the old setup can simply be started again.
+MIGRATION_RENAMED=false
 abort_migration() {
   local what=$1 state=$2
   echo "Error: $what" >&2
   echo "State: $state" >&2
-  echo "Recover: check 'systemctl status ${KIOSK_UNITS[*]}' and 'journalctl -b -u kioskctl-agent -u kioskctl-browser', fix the cause, then rerun this installer." >&2
-  if ((${#RESTART_UNITS[@]})); then
+  echo "Recover: $(diagnose_hint), fix the cause, then rerun this installer." >&2
+  if ! $MIGRATION_RENAMED && ((${#RESTART_UNITS[@]})); then
     echo "To run the previous setup again instead: sudo systemctl start ${RESTART_UNITS[*]}" >&2
+  elif ((${#RESTART_UNITS[@]})); then
+    echo "Units that were running before the migration: ${RESTART_UNITS[*]}" >&2
   fi
   exit 1
 }
@@ -309,7 +324,10 @@ service_step() {
   else
     echo "State: the account, application files and units are deployed. KioskCTL services may not be running." >&2
   fi
-  echo "Recover: check 'systemctl status ${KIOSK_UNITS[*]}' and 'journalctl -b -u kioskctl-agent -u kioskctl-browser', fix the cause, then run 'sudo $*' or rerun this installer." >&2
+  echo "Recover: $(diagnose_hint), fix the cause, then run 'sudo $*' or rerun this installer." >&2
+  if $LEGACY_MIGRATION && ((${#RESTART_UNITS[@]})); then
+    echo "Units that were running before the migration: ${RESTART_UNITS[*]}" >&2
+  fi
   exit 1
 }
 
@@ -353,22 +371,37 @@ else
              "nothing was renamed or deployed; the 'kioskctl' account and its files are unchanged." ;;
       esac
     done
+    # From here until daemon-reload the units are stopped: any failure reports
+    # the state instead of exiting silently through set -e.
+    MIGRATION_STATE="KioskCTL units are stopped; nothing was renamed or deployed."
+    trap 'abort_migration "the installer failed at line $LINENO during the migration." "$MIGRATION_STATE"' ERR
 
     # Rename in place: the numeric UID, GID and supplementary group membership
     # are kept, so every file the Legacy Account owned now belongs to kiosk.
     # The old home /var/lib/kioskctl is also the data directory (Browser
-    # profile, screensaver images, plugin data), so it stays where the config
-    # points; only the account's home field changes.
+    # profile, screensaver images, plugin data), so that data stays where the
+    # config points; only the per-user settings move (see below).
+    MIGRATION_RENAMED=true
     usermod -l kiosk -d /var/lib/kiosk -s /usr/sbin/nologin kioskctl || abort_migration \
       "renaming the user 'kioskctl' to 'kiosk' failed." \
       "KioskCTL units are stopped. Check 'id kioskctl' and 'id kiosk' to see whether the user was renamed."
     groupmod -n kiosk kioskctl || abort_migration \
       "renaming the group 'kioskctl' to 'kiosk' failed." \
       "KioskCTL units are stopped, the user is renamed to 'kiosk', and the group is still 'kioskctl' (gid ${LEGACY_GID}). Rename it with: sudo groupmod -n kiosk kioskctl"
+    MIGRATION_STATE="KioskCTL units are stopped and the account is renamed to 'kiosk' (uid=${LEGACY_UID}, gid=${LEGACY_GID}); the new home, files and units may be only partly deployed."
     # New home, owned by numeric ID so it can never resolve to a stale name.
+    # Per-user settings found through $HOME (dot-entries such as .config,
+    # .local/state, .pki) move with the account; owners are kept.
     install -d -m 0700 -o "$LEGACY_UID" -g "$LEGACY_GID" /var/lib/kiosk
+    home_entries=()
+    for entry in /var/lib/kioskctl/.[!.]* /var/lib/kioskctl/..?*; do
+      if [ -e "$entry" ] || [ -L "$entry" ]; then home_entries+=("$entry"); fi
+    done
+    if ((${#home_entries[@]})); then
+      mv -n -- "${home_entries[@]}" /var/lib/kiosk/
+    fi
 
-    echo "Renamed kioskctl → kiosk (uid=${LEGACY_UID}, gid=${LEGACY_GID}). Data stays in /var/lib/kioskctl."
+    echo "Renamed kioskctl → kiosk (uid=${LEGACY_UID}, gid=${LEGACY_GID}). Home settings moved to /var/lib/kiosk; data stays in /var/lib/kioskctl."
   else
     echo "No existing kioskctl account found — creating fresh 'kiosk' account."
     # Fresh install — create kiosk user/group
@@ -414,6 +447,7 @@ echo "Verifying config..."
 
 # --- Systemd units ---
 install -m 0644 "$SOURCE_DIR/systemd/kioskctl-agent.service" "$SOURCE_DIR/systemd/kioskctl-browser.service" /etc/systemd/system/
+trap - ERR
 service_step "reloading systemd units" systemctl daemon-reload
 
 # Start the Agent

@@ -41,7 +41,7 @@ record_chown() {
 # installer uses it. Like the real tool it keeps the UID/GID, and a rename
 # carries the user's supplementary group memberships over to the new name.
 record_usermod() {
-  local login='' home='' shell='' groups='' line name pass uid gid gecos dir sh members out=''
+  local login='' home='' shell='' groups='' line name pass uid gid gecos dir sh members i out=''
   while (($# > 1)); do
     case $1 in
       -l) login=$2; shift 2 ;;
@@ -82,17 +82,19 @@ unit_state() {
   echo "$result"
 }
 record_systemctl() {
-  local verb=$1 unit
+  local verb=$1 unit state
   shift
   case $verb in
     is-active)
-      unit_state "$1"
-      [[ $(unit_state "$1") == active ]] || exit 3 ;;
+      state=$(unit_state "$1")
+      echo "$state"
+      [[ $state == active ]] || exit 3 ;;
     stop)
       if [[ -e /fixture/systemctl-stop-fails ]]; then echo "Failed to stop $*: Job failed" >&2; exit 1; fi
       [[ -e /fixture/systemctl-stop-leaves-active ]] && exit 0
       for unit do printf '%s inactive\n' "$unit" >> /systemd-state; done ;;
     start|enable)
+      [[ $verb == start || $1 == --now ]] || exit 0
       if [[ -e /fixture/systemctl-start-fails ]]; then echo "Job for $* failed." >&2; exit 1; fi
       for unit do [[ $unit == --* ]] || printf '%s active\n' "$unit" >> /systemd-state; done ;;
     daemon-reload) : ;;
@@ -117,6 +119,7 @@ case $cmd in
       *' enable '*) printf 'enabled\n' > /etc/kioskctl/kiosk.enabled ;;
     esac ;;
   systemctl) record_systemctl "$@" ;;
-  pacman|loginctl|openssl|Xwayland) : ;;
+  openssl) [[ ! -e /fixture/openssl-fails ]] ;;
+  pacman|loginctl|Xwayland) : ;;
   *) exit 127 ;;
 esac

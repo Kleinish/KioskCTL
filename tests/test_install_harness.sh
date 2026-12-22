@@ -12,7 +12,7 @@ mounts=()
 for dir in /lib /lib64 /usr/lib /usr/lib64; do
   [[ ! -d $dir ]] || mounts+=(--ro-bind "$dir" "$dir")
 done
-for cmd in bash cp date sed; do mounts+=(--ro-bind "$(type -P "$cmd")" "/bin/$cmd"); done
+for cmd in bash cp date mv sed; do mounts+=(--ro-bind "$(type -P "$cmd")" "/bin/$cmd"); done
 for cmd in id getent install; do mounts+=(--ro-bind "$(type -P "$cmd")" "/helpers/$cmd"); done
 for cmd in id getent install groupadd useradd groupmod usermod systemctl loginctl openssl chown pacman; do
   mounts+=(--ro-bind "$PWD/tests/install-harness/stub.sh" "/bin/$cmd")
@@ -286,6 +286,10 @@ legacy_root() {
   rm -rf "$work/legacy-data"
   cp -a "$data" "$work/legacy-data"
   cp -a "$etc/kioskctl/config.yaml" "$work/legacy-config"
+  # Per-user settings that live in $HOME, e.g. the saved audio device.
+  mkdir -p "$data/.local/state/wireplumber" "$data/.pki/nssdb"
+  printf 'default.audio.sink=hdmi\n' > "$data/.local/state/wireplumber/default-nodes"
+  printf 'cert\n' > "$data/.pki/nssdb/cert9.db"
 }
 # Every owner recorded in the ledger resolves to an account or group by name or number.
 assert_no_orphan_owner() {
@@ -322,7 +326,12 @@ grep -qx 'kiosk:x:825:' "$etc/group" || fail 'group not renamed with its GID'
 grep -qx 'video:x:985:kiosk' "$etc/group" || fail 'video membership lost'
 grep -qx 'kioskdata:x:990:operator,kiosk' "$etc/group" || fail 'unmanaged supplementary group membership lost'
 if grep -n kioskctl "$etc/passwd" "$etc/group"; then fail 'Legacy Account name left in the account database'; fi
-diff -r "$work/legacy-data" "$root/var/lib/kioskctl" || fail 'data in the old home changed'
+diff -r "$work/legacy-data" "$root/var/lib/kioskctl" || fail 'data in /var/lib/kioskctl changed'
+[[ $(< "$root/var/lib/kiosk/.local/state/wireplumber/default-nodes") == default.audio.sink=hdmi ]] \
+  || fail 'home settings not at the new home'
+[[ -f $root/var/lib/kiosk/.pki/nssdb/cert9.db ]] || fail 'home certificate store not at the new home'
+# (mv keeps each entry's inode and owner; the path-based ledger cannot follow a move.)
+refute_call '^chown .*/var/lib/kiosk'
 cmp -s "$work/legacy-config" "$etc/kioskctl/config.yaml" || fail 'saved config changed'
 assert_file 716:825 700 /var/lib/kiosk
 echo 'PASS migration keeps UID/GID, supplementary groups, saved settings and data'
@@ -369,7 +378,31 @@ grep -q 'starting the Agent failed' "$work/output" || fail 'failed start not rep
 grep -q "already migrated to 'kiosk'" "$work/output" || fail 'failed start: no state reported'
 grep -q '^Recover: ' "$work/output" || fail 'failed start: no recovery information'
 grep -q '^kiosk:x:716:825:' "$etc/passwd" || fail 'migration not completed before the start'
+if grep -q 'To run the previous setup' "$work/output"; then fail 'old setup offered after the rename'; fi
+grep -qF 'running before the migration: kioskctl-agent.service kioskctl-browser.service' "$work/output" \
+  || fail 'failed start: units to bring back not named'
 echo 'PASS a failing start exits non-zero with recovery information'
+
+legacy_root migration-midway-fails
+bwrap_binds=(--ro-bind "$stub" /fixture/openssl-fails)
+run_install
+[[ $status == 1 ]] || fail "failure after the rename exited $status"
+grep -q 'failed at line [0-9]* during the migration' "$work/output" || fail 'mid-migration failure not reported'
+grep -q "units are stopped and the account is renamed to 'kiosk'" "$work/output" || fail 'mid-migration: no state reported'
+grep -q '^Recover: ' "$work/output" || fail 'mid-migration: no recovery information'
+if grep -q 'To run the previous setup' "$work/output"; then fail 'old setup offered after the rename'; fi
+refute_call "$service_start_call"
+echo 'PASS a failure between the rename and the start reports the state and recovery'
+
+legacy_root new-home-exists
+mkdir "$root/var/lib/kiosk"
+: > "$owners"
+snapshot
+run_install
+[[ $status == 2 ]] || fail "existing /var/lib/kiosk: exited $status"
+grep -q '/var/lib/kiosk already exists' "$work/output" || fail 'existing new home not reported'
+assert_unchanged
+echo 'PASS an existing /var/lib/kiosk stops the migration before any change'
 
 legacy_root kiosk-group-conflict
 printf 'kiosk:x:900:\n' >> "$etc/group"
