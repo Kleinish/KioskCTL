@@ -259,6 +259,60 @@ if ! id kiosk >/dev/null 2>&1 && ! id kioskctl >/dev/null 2>&1; then
   FRESH_INSTALL=true
 fi
 
+# A Legacy Account (kioskctl) without a Kiosk Account is renamed in place. Check
+# that the rename can succeed before anything is stopped or changed: the
+# primary group must be the kioskctl group, and no kiosk group may exist.
+LEGACY_MIGRATION=false
+KIOSK_UNITS=(kioskctl-agent.service kioskctl-browser.service)
+RESTART_UNITS=()
+if ! id kiosk >/dev/null 2>&1 && id kioskctl >/dev/null 2>&1; then
+  LEGACY_MIGRATION=true
+  LEGACY_UID=$(id -u kioskctl)
+  LEGACY_GID=$(id -g kioskctl)
+  if ! legacy_group=$(getent group kioskctl); then
+    echo "Error: the 'kioskctl' account exists but the 'kioskctl' group does not. Migrate the account by hand. Nothing was changed." >&2
+    exit 2
+  fi
+  IFS=: read -r _ _ legacy_group_gid _ <<< "$legacy_group"
+  if [ "$legacy_group_gid" != "$LEGACY_GID" ]; then
+    echo "Error: the primary group of 'kioskctl' (gid $LEGACY_GID) is not the 'kioskctl' group (gid $legacy_group_gid). Migrate the account by hand. Nothing was changed." >&2
+    exit 2
+  fi
+  if getent group kiosk >/dev/null 2>&1; then
+    echo "Error: a 'kiosk' group already exists next to the 'kioskctl' account, so the group cannot be renamed. Resolve the conflict before installing. Nothing was changed." >&2
+    exit 2
+  fi
+fi
+
+# Report a failed Legacy Account migration step: what state the machine is in
+# and how to recover. Called only after the units may have been stopped.
+abort_migration() {
+  local what=$1 state=$2
+  echo "Error: $what" >&2
+  echo "State: $state" >&2
+  echo "Recover: check 'systemctl status ${KIOSK_UNITS[*]}' and 'journalctl -b -u kioskctl-agent -u kioskctl-browser', fix the cause, then rerun this installer." >&2
+  if ((${#RESTART_UNITS[@]})); then
+    echo "To run the previous setup again instead: sudo systemctl start ${RESTART_UNITS[*]}" >&2
+  fi
+  exit 1
+}
+
+# service_step DESCRIPTION COMMAND... — run a service-manager step after
+# deployment; on failure, exit non-zero and say how to recover.
+service_step() {
+  local what=$1
+  shift
+  "$@" && return 0
+  echo "Error: $what failed: $*" >&2
+  if $LEGACY_MIGRATION; then
+    echo "State: the 'kioskctl' account was already migrated to 'kiosk' (uid=${LEGACY_UID}, gid=${LEGACY_GID}), and the application files and units are deployed. KioskCTL services may not be running." >&2
+  else
+    echo "State: the account, application files and units are deployed. KioskCTL services may not be running." >&2
+  fi
+  echo "Recover: check 'systemctl status ${KIOSK_UNITS[*]}' and 'journalctl -b -u kioskctl-agent -u kioskctl-browser', fix the cause, then run 'sudo $*' or rerun this installer." >&2
+  exit 1
+}
+
 # --- Install runtime packages ---
 install_runtime_packages
 
@@ -270,31 +324,51 @@ if id kiosk >/dev/null 2>&1; then
   echo "Account 'kiosk' already exists — skipping creation."
 else
   # kiosk does not exist — check for a kioskctl account to migrate
-  if id kioskctl >/dev/null 2>&1; then
-    echo "Found existing 'kioskctl' account — migrating to 'kiosk'."
+  if $LEGACY_MIGRATION; then
+    echo "Found the legacy 'kioskctl' account (uid=${LEGACY_UID}, gid=${LEGACY_GID}) — migrating to 'kiosk'."
 
-    # Stop KioskCTL units before renaming (spec requirement)
-    echo "Stopping KioskCTL units before migration…"
-    systemctl stop kioskctl-agent.service kioskctl-browser.service 2>/dev/null || true
+    # Stop the units that are not already inactive (a unit that is not installed
+    # reports inactive), and remember which ones were running.
+    stop_units=()
+    for unit in "${KIOSK_UNITS[@]}"; do
+      state=$(systemctl is-active "$unit") || :
+      case $state in
+        inactive) ;;
+        active|activating|reloading) RESTART_UNITS+=("$unit"); stop_units+=("$unit") ;;
+        *) stop_units+=("$unit") ;;
+      esac
+    done
+    if ((${#stop_units[@]})); then
+      echo "Stopping ${stop_units[*]} before migration…"
+      systemctl stop "${stop_units[@]}" || abort_migration \
+        "'systemctl stop ${stop_units[*]}' failed; the migration was not started." \
+        "nothing was renamed or deployed; the 'kioskctl' account and its files are unchanged. Some units may already be stopped."
+    fi
+    # Verify: no unit may still be running under the account about to be renamed.
+    for unit in "${KIOSK_UNITS[@]}"; do
+      state=$(systemctl is-active "$unit") || :
+      case $state in
+        inactive|failed) ;;
+        *) abort_migration "$unit is '${state:-unknown}' after the stop; the migration was not started." \
+             "nothing was renamed or deployed; the 'kioskctl' account and its files are unchanged." ;;
+      esac
+    done
 
-    # Capture numeric IDs before renaming (avoids lookup failures post-rename)
-    OLD_UID="$(id -u kioskctl)"
-    OLD_GID="$(id -g kioskctl)"
+    # Rename in place: the numeric UID, GID and supplementary group membership
+    # are kept, so every file the Legacy Account owned now belongs to kiosk.
+    # The old home /var/lib/kioskctl is also the data directory (Browser
+    # profile, screensaver images, plugin data), so it stays where the config
+    # points; only the account's home field changes.
+    usermod -l kiosk -d /var/lib/kiosk -s /usr/sbin/nologin kioskctl || abort_migration \
+      "renaming the user 'kioskctl' to 'kiosk' failed." \
+      "KioskCTL units are stopped. Check 'id kioskctl' and 'id kiosk' to see whether the user was renamed."
+    groupmod -n kiosk kioskctl || abort_migration \
+      "renaming the group 'kioskctl' to 'kiosk' failed." \
+      "KioskCTL units are stopped, the user is renamed to 'kiosk', and the group is still 'kioskctl' (gid ${LEGACY_GID}). Rename it with: sudo groupmod -n kiosk kioskctl"
+    # New home, owned by numeric ID so it can never resolve to a stale name.
+    install -d -m 0700 -o "$LEGACY_UID" -g "$LEGACY_GID" /var/lib/kiosk
 
-    # Rename user: change login name and move home directory
-    usermod -l kiosk -d /var/lib/kiosk -m kioskctl
-    # Rename group
-    groupmod -n kiosk kioskctl
-    # Fix ownership of the renamed home directory
-    chown -R "${OLD_UID}:${OLD_GID}" /var/lib/kiosk
-    # Update shell to a real shell for systemd interactive session
-    usermod -s /usr/sbin/nologin kiosk
-
-    # Restart units after rename
-    systemctl daemon-reload
-    systemctl start kioskctl-agent.service kioskctl-browser.service 2>/dev/null || true
-
-    echo "Migration complete: kioskctl → kiosk (uid=${OLD_UID}, gid=${OLD_GID})"
+    echo "Renamed kioskctl → kiosk (uid=${LEGACY_UID}, gid=${LEGACY_GID}). Data stays in /var/lib/kioskctl."
   else
     echo "No existing kioskctl account found — creating fresh 'kiosk' account."
     # Fresh install — create kiosk user/group
@@ -340,10 +414,10 @@ echo "Verifying config..."
 
 # --- Systemd units ---
 install -m 0644 "$SOURCE_DIR/systemd/kioskctl-agent.service" "$SOURCE_DIR/systemd/kioskctl-browser.service" /etc/systemd/system/
-systemctl daemon-reload
+service_step "reloading systemd units" systemctl daemon-reload
 
 # Start the Agent
-systemctl enable --now kioskctl-agent.service
+service_step "starting the Agent" systemctl enable --now kioskctl-agent.service
 
 # Xwayland is optional: the Browser runs as a native Wayland client.
 if ! command -v Xwayland >/dev/null 2>&1; then
@@ -353,13 +427,17 @@ fi
 # --- Browser activation ---
 if $ACTIVATE; then
   echo "Activating kiosk mode and starting the Browser…"
-  /usr/local/bin/kioskctl --config "$CONFIG" enable
-  systemctl enable --now kioskctl-browser.service
+  service_step "enabling kiosk mode" /usr/local/bin/kioskctl --config "$CONFIG" enable
+  service_step "starting the Browser" systemctl enable --now kioskctl-browser.service
 elif $FRESH_INSTALL; then
   echo "The Browser is not started: kiosk mode is off until you configure and enable it."
   echo "To activate: sudo kioskctl enable && sudo systemctl enable --now kioskctl-browser.service"
 else
   echo "Kept the existing Browser activation state."
+  # A migration stopped the Browser; start it again with the new units.
+  if [[ " ${RESTART_UNITS[*]} " == *" kioskctl-browser.service "* ]]; then
+    service_step "restarting the Browser" systemctl start kioskctl-browser.service
+  fi
 fi
 
 echo "kioskctl installed. Backup suffix: $STAMP"
