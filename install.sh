@@ -48,6 +48,12 @@ for arg in "$@"; do
   esac
 done
 
+# Refuse ambiguous ownership before package installs, downloads or filesystem writes.
+if id kiosk >/dev/null 2>&1 && id kioskctl >/dev/null 2>&1; then
+  echo "Error: both 'kiosk' and 'kioskctl' system accounts exist. Resolve the conflict before installing." >&2
+  exit 2
+fi
+
 # --- Override ---
 TARGET=${KIOSKCTL_TARGET:-/opt/kioskctl}
 RELEASE_DIR="$TARGET/.kioskctl-release"
@@ -167,13 +173,6 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 
 # Check whether a kiosk user already exists before creating or migrating
 if id kiosk >/dev/null 2>&1; then
-  # kiosk account exists — verify it is not a migration conflict
-  if id kioskctl >/dev/null 2>&1; then
-    echo "Error: both 'kiosk' and 'kioskctl' system accounts exist." >&2
-    echo "The installer cannot decide which account to use. Please remove" >&2
-    echo "one of them manually before re-running the installer." >&2
-    exit 2
-  fi
   echo "Account 'kiosk' already exists — skipping creation."
 else
   # kiosk does not exist — check for a kioskctl account to migrate
@@ -186,7 +185,7 @@ else
 
     # Capture numeric IDs before renaming (avoids lookup failures post-rename)
     OLD_UID="$(id -u kioskctl)"
-    OLD_GID="$(getent group kioskctl | cut -d: -f3)"
+    OLD_GID="$(id -g kioskctl)"
 
     # Rename user: change login name and move home directory
     usermod -l kiosk -d /var/lib/kiosk -m kioskctl
