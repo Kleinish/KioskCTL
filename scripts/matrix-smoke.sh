@@ -20,7 +20,7 @@ kioskctl doctor --json || true
 echo
 echo '-- graphical session --'
 if command -v systemctl >/dev/null 2>&1; then
-  systemctl status getty@tty1.service --no-pager -l 2>&1 | tail -40 || true
+  systemctl status kioskctl-browser.service --no-pager -l 2>&1 | tail -40 || true
   echo '-- kiosk session journal --'
   journalctl -t kioskctl-session -n 40 --no-pager -o cat 2>&1 || true
 fi
