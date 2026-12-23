@@ -12,7 +12,7 @@ mounts=()
 for dir in /lib /lib64 /usr/lib /usr/lib64; do
   [[ ! -d $dir ]] || mounts+=(--ro-bind "$dir" "$dir")
 done
-for cmd in bash cp date mv sed; do mounts+=(--ro-bind "$(type -P "$cmd")" "/bin/$cmd"); done
+for cmd in bash cp date mv sed sha256sum; do mounts+=(--ro-bind "$(type -P "$cmd")" "/bin/$cmd"); done
 for cmd in id getent install; do mounts+=(--ro-bind "$(type -P "$cmd")" "/helpers/$cmd"); done
 for cmd in id getent install groupadd useradd groupmod usermod systemctl loginctl openssl chown pacman; do
   mounts+=(--ro-bind "$PWD/tests/install-harness/stub.sh" "/bin/$cmd")
@@ -107,7 +107,8 @@ assert_unchanged() {
     fail 'mutating or service call before validation finished'
   fi
 }
-browser_activation_call='^systemctl .*(enable|disable|start|stop|restart|mask).*kioskctl-browser|^kioskctl .*(enable|disable)$'
+# try-restart is not an activation change: it restarts only a running Browser.
+browser_activation_call='^systemctl (enable|disable|start|stop|restart|mask) (--now )?([^ ]+ )*kioskctl-browser|^kioskctl .*(enable|disable)$'
 
 # --- Fresh Install ---------------------------------------------------------
 new_root fresh
@@ -416,3 +417,218 @@ echo 'PASS an existing kiosk group stops the migration before any change'
 
 if grep -nE 'systemctl (stop|start)[^#]*\|\| *(true|:)' install.sh; then fail 'stop/start errors suppressed'; fi
 echo 'PASS no error suppression around stop/start'
+
+# --- Reruns and Upgrades -----------------------------------------------------
+# installed_root NAME [ARGS]: a Kiosk right after a successful Fresh Install.
+installed_root() {
+  new_root "$1"
+  shift
+  run_install "$@"
+  [[ $status == 0 ]] || fail "fresh install of $root exited $status"
+}
+# changed_bundle NAME FILE: use a copy of the bundle with one file changed.
+changed_bundle() {
+  source_dir="$work/bundle-$1"
+  rm -rf "$source_dir"
+  cp -a "$bundle" "$source_dir"
+  printf '\n# changed for %s\n' "$1" >> "$source_dir/$2"
+}
+snapshot_rerun() {
+  snapshot
+  cp "$owners" "$work/owners-before"
+}
+readonly_calls='^(id|getent) |^kioskctl (--version|--config [^ ]+ (check-config|print-config))$'
+# Same tree (files, TLS, backups, passwd/group, unit state), same ownership
+# ledger, and only calls matching the allowed regex.
+assert_as_snapshot() {
+  diff -r "$work/before" "$root" || fail "$2: fake root changed"
+  cmp -s "$work/owners-before" "$owners" || fail "$2: ownership changed: $(diff "$work/owners-before" "$owners")"
+  local rc=0 extra
+  extra=$(grep -Ev "$1" "$work/calls") || rc=$?
+  ((rc < 2)) || fail "$2: grep failed"
+  [[ -z $extra ]] || fail "$2: mutating or service call: $extra"
+}
+count_backups() {
+  local -a found
+  shopt -s nullglob
+  found=("$root"/etc/kioskctl/config.yaml.backup-*)
+  shopt -u nullglob
+  echo "${#found[@]}"
+}
+# has_backup_of FILE: some installer backup is byte-identical to FILE.
+has_backup_of() {
+  local backup
+  for backup in "$root"/etc/kioskctl/config.yaml.backup-*; do
+    if cmp -s "$1" "$backup"; then return 0; fi
+  done
+  return 1
+}
+tls=/etc/kioskctl/tls
+
+installed_root rerun-fresh
+[[ -s $root$tls/server.crt && -s $root$tls/server.key ]] || fail 'Fresh Install did not generate a TLS pair'
+assert_call_order "openssl req -x509 -newkey rsa:4096 -keyout $tls/server.key -out $tls/server.crt -days 365 -nodes -subj /CN=kioskctl" \
+  "chown -R root:kiosk $tls"
+[[ $(count_backups) == 0 ]] || fail 'Fresh Install made a config backup'
+snapshot_rerun
+run_install
+[[ $status == 0 ]] || fail "unchanged rerun exited $status"
+assert_as_snapshot "$readonly_calls|^pacman " 'unchanged rerun after a Fresh Install'
+grep -q '^Unchanged rerun' "$work/output" || fail 'unchanged rerun not reported'
+echo 'PASS an unchanged rerun after a Fresh Install changes nothing and restarts nothing'
+
+installed_root rerun-active --activate
+snapshot_rerun
+run_install
+[[ $status == 0 ]] || fail "unchanged rerun of an active Kiosk exited $status"
+assert_as_snapshot "$readonly_calls|^pacman " 'unchanged rerun of an active Kiosk'
+echo 'PASS an unchanged rerun of an active Kiosk restarts neither the Agent nor the Browser'
+
+legacy_root rerun-migration
+run_install
+[[ $status == 0 ]] || fail "migration exited $status"
+[[ $(count_backups) == 1 ]] || fail "migration made $(count_backups) config backups, expected 1"
+snapshot_rerun
+run_install
+[[ $status == 0 ]] || fail "unchanged rerun after migration exited $status"
+assert_as_snapshot "$readonly_calls|^pacman " 'unchanged rerun after migration'
+echo 'PASS an unchanged rerun after a migration keeps files, TLS, backups and accounts and restarts nothing'
+
+# One changed file of each kind makes an Upgrade.
+printf '%s\n' "$(< "$stub")" '# kioskctl v2' > "$work/kioskctl-v2"
+chmod 0755 "$work/kioskctl-v2"
+for change in binary web/app.js scripts/kioskctl-session systemd/kioskctl-browser.service; do
+  installed_root "upgrade-${change//\//-}" --activate
+  rm -rf "$work/tls-before" && cp -a "$root$tls" "$work/tls-before"
+  cp "$owners" "$work/owners-before"
+  case $change in
+    binary)
+      binary=/fixture/v2/kioskctl bwrap_binds=(--ro-bind "$work/kioskctl-v2" /fixture/v2/kioskctl)
+      expected=$work/kioskctl-v2 installed=/usr/local/bin/kioskctl ;;
+    web/*|scripts/*)
+      changed_bundle "${change//\//-}" "$change"
+      expected=$source_dir/$change installed=/opt/kioskctl/$change ;;
+    systemd/*)
+      changed_bundle "${change//\//-}" "$change"
+      expected=$source_dir/$change installed=/etc/systemd/system/${change#systemd/} ;;
+  esac
+  run_install
+  [[ $status == 0 ]] || fail "Upgrade with a changed $change exited $status"
+  cmp -s "$expected" "$root$installed" || fail "changed $change not redeployed to $installed"
+  assert_call_order 'systemctl daemon-reload' 'systemctl enable kioskctl-agent.service' \
+    'systemctl restart kioskctl-agent.service' 'systemctl try-restart kioskctl-browser.service'
+  if grep -q '^Unchanged rerun' "$work/output"; then fail "changed $change reported as an unchanged rerun"; fi
+  refute_call "$browser_activation_call"
+  [[ -f $root/etc/kioskctl/kiosk.enabled ]] || fail 'Upgrade changed the activation choice'
+  diff -r "$work/tls-before" "$root$tls" || fail 'Upgrade changed the TLS pair'
+  refute_call '^openssl '
+  # (process substitution: under pipefail, diff's exit 1 would hide a grep match)
+  if grep -F " $tls" <(diff "$work/owners-before" "$owners"); then fail 'Upgrade changed TLS ownership'; fi
+done
+echo 'PASS a changed binary, web asset, session script or unit is an Upgrade: redeploy, daemon-reload, restart'
+
+installed_root upgrade-browser-off
+changed_bundle upgrade-browser-off web/app.js
+run_install
+[[ $status == 0 ]] || fail "Upgrade with the Browser off exited $status"
+refute_call "$browser_activation_call"
+assert_call_order 'systemctl try-restart kioskctl-browser.service'
+if grep -qx 'kioskctl-browser.service active' "$root/systemd-state"; then fail 'Upgrade started an inactive Browser'; fi
+[[ ! -e $root/etc/kioskctl/kiosk.enabled ]] || fail 'Upgrade enabled kiosk mode'
+echo 'PASS an Upgrade does not start a Browser that was not running'
+
+installed_root backups
+changed_bundle backups-1 web/app.js
+run_install
+[[ $status == 0 ]] || fail "first Upgrade exited $status"
+[[ $(count_backups) == 1 ]] || fail "first Upgrade made $(count_backups) backups, expected 1"
+has_backup_of "$root/etc/kioskctl/config.yaml" || fail 'backup differs from the config'
+changed_bundle backups-2 web/style.css
+run_install
+[[ $status == 0 ]] || fail "second Upgrade exited $status"
+[[ $(count_backups) == 1 ]] || fail 'Upgrade backed up a config that did not change'
+printf 'browser:\n  url: https://edited.example\n' > "$root/etc/kioskctl/config.yaml"
+changed_bundle backups-3 web/index.html
+run_install
+[[ $status == 0 ]] || fail "Upgrade after a config edit exited $status"
+[[ $(count_backups) == 2 ]] || fail "changed config: $(count_backups) backups, expected 2"
+has_backup_of "$root/etc/kioskctl/config.yaml" || fail 'edited config not backed up'
+changed_bundle backups-4 web/app.js
+run_install
+[[ $status == 0 ]] || fail "Upgrade after the backed-up edit exited $status"
+[[ $(count_backups) == 2 ]] || fail 'config compared with an older backup instead of the newest'
+echo 'PASS a config backup is made only when the config differs from the newest backup'
+
+new_root tls-operator
+mkdir -p "$root$tls"
+printf 'OPERATOR CERT\n' > "$root$tls/server.crt"
+printf 'OPERATOR KEY\n' > "$root$tls/server.key"
+rm -rf "$work/tls-before" && cp -a "$root$tls" "$work/tls-before"
+run_install
+[[ $status == 0 ]] || fail "install with an operator TLS pair exited $status"
+diff -r "$work/tls-before" "$root$tls" || fail 'operator TLS pair changed'
+refute_call '^openssl '
+refute_call "^chown .*$tls"
+echo 'PASS an existing complete TLS pair is preserved byte for byte'
+
+for lone in server.crt server.key; do
+  other=server.crt
+  [[ $lone == server.key ]] || other=server.key
+  new_root "tls-lone-${lone#server.}"
+  mkdir -p "$root$tls"
+  printf 'LONE\n' > "$root$tls/$lone"
+  snapshot
+  run_install
+  [[ $status == 2 ]] || fail "lone $lone on a new Kiosk exited $status"
+  grep -qF "$tls/$lone exists but $tls/$other does not" "$work/output" || fail "lone $lone: no clear error"
+  grep -q 'Nothing was changed' "$work/output" || fail "lone $lone: no 'Nothing was changed'"
+  assert_unchanged
+
+  installed_root "tls-lone-${lone#server.}-installed"
+  rm "$root$tls/$other"
+  snapshot_rerun
+  run_install
+  [[ $status == 2 ]] || fail "lone $lone on an installed Kiosk exited $status"
+  grep -qF "$tls/$lone exists but $tls/$other does not" "$work/output" || fail "lone $lone (installed): no clear error"
+  assert_as_snapshot "$readonly_calls" "lone $lone on an installed Kiosk"
+done
+echo 'PASS a lone TLS certificate or key aborts with a clear error and nothing changed'
+
+for missing in tls profile; do
+  installed_root "rerun-missing-$missing"
+  cp -a "$root$tls/server.crt" "$work/old-cert"
+  if [[ $missing == tls ]]; then
+    rm "$root$tls/server.crt" "$root$tls/server.key"
+  else
+    rmdir "$root/var/lib/kioskctl/chromium"
+  fi
+  run_install
+  [[ $status == 0 ]] || fail "rerun with missing $missing exited $status"
+  if grep -q '^Unchanged rerun' "$work/output"; then fail "missing $missing reported as an unchanged rerun"; fi
+  [[ -s $root$tls/server.crt && -s $root$tls/server.key ]] || fail "TLS pair missing after the rerun"
+  if [[ $missing == tls ]] && cmp -s "$work/old-cert" "$root$tls/server.crt"; then fail 'TLS pair not regenerated'; fi
+  assert_file kiosk:kiosk 700 /var/lib/kioskctl/chromium
+  assert_call_order 'systemctl daemon-reload' 'systemctl restart kioskctl-agent.service'
+done
+echo 'PASS a rerun with the TLS pair or profile directory missing recreates it and restarts the Agent'
+
+# The newest backup is chosen by timestamp and counter, ignoring other names.
+installed_root backup-order
+cfg=$root/etc/kioskctl/config.yaml
+printf 'older\n' > "$cfg.backup-20261201-000000-2"
+cp -a "$cfg" "$cfg.backup-20261201-000000-10"
+printf 'hand-made\n' > "$cfg.backup-zz-manual"
+changed_bundle backup-order web/app.js
+run_install
+[[ $status == 0 ]] || fail "Upgrade with seeded backups exited $status"
+[[ $(count_backups) == 3 ]] || fail 'newest backup misjudged: -10 is newer than -2, and hand-named files do not count'
+echo 'PASS the newest backup is chosen by timestamp and counter, not by name order'
+
+installed_root rerun-activate
+snapshot_rerun
+run_install --activate
+[[ $status == 0 ]] || fail "unchanged rerun with --activate exited $status"
+grep -q '^Unchanged rerun' "$work/output" || fail 'unchanged rerun with --activate not reported'
+assert_call_order 'kioskctl --config /etc/kioskctl/config.yaml enable' 'systemctl enable --now kioskctl-browser.service'
+refute_call '^(install|cp|chown|openssl) |^systemctl (daemon-reload|restart|try-restart) |kioskctl-agent'
+echo 'PASS an unchanged rerun with --activate only turns on kiosk mode and the Browser'

@@ -93,10 +93,12 @@ record_systemctl() {
       if [[ -e /fixture/systemctl-stop-fails ]]; then echo "Failed to stop $*: Job failed" >&2; exit 1; fi
       [[ -e /fixture/systemctl-stop-leaves-active ]] && exit 0
       for unit do printf '%s inactive\n' "$unit" >> /systemd-state; done ;;
-    start|enable)
-      [[ $verb == start || $1 == --now ]] || exit 0
+    start|restart|enable)
+      [[ $verb != enable || $1 == --now ]] || exit 0
       if [[ -e /fixture/systemctl-start-fails ]]; then echo "Job for $* failed." >&2; exit 1; fi
       for unit do [[ $unit == --* ]] || printf '%s active\n' "$unit" >> /systemd-state; done ;;
+    try-restart)  # restarts running units only; a stopped unit stays stopped
+      if [[ -e /fixture/systemctl-start-fails ]]; then echo "Job for $* failed." >&2; exit 1; fi ;;
     daemon-reload) : ;;
     *) exit 2 ;;
   esac
@@ -119,7 +121,17 @@ case $cmd in
       *' enable '*) printf 'enabled\n' > /etc/kioskctl/kiosk.enabled ;;
     esac ;;
   systemctl) record_systemctl "$@" ;;
-  openssl) [[ ! -e /fixture/openssl-fails ]] ;;
+  openssl)
+    # req -x509 ... -keyout KEY -out CERT: write a pair that differs on every
+    # call, so a regenerated pair is detectable.
+    [[ ! -e /fixture/openssl-fails ]] || exit 1
+    while (($#)); do
+      case $1 in
+        -keyout) printf 'KEY %s-%s\n' "$$" "$RANDOM" > "$2"; shift 2 ;;
+        -out) printf 'CERT %s-%s\n' "$$" "$RANDOM" > "$2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done ;;
   pacman|loginctl|Xwayland) : ;;
   *) exit 127 ;;
 esac

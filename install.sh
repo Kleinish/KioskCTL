@@ -252,6 +252,23 @@ state_dir() {
 state_dir PROFILE_DIR browser.user_data_dir /var/lib/kioskctl/chromium
 state_dir SCREENSAVER_DIR screensaver.image_dir /var/lib/kioskctl/screensaver
 
+# TLS pair: generated only when both files are absent. A complete pair is kept
+# as it is; half a pair is never overwritten, so the install stops here.
+CERT_DIR=/etc/kioskctl/tls
+TLS_CERT=$CERT_DIR/server.crt
+TLS_KEY=$CERT_DIR/server.key
+tls_exists() { [ -e "$1" ] || [ -L "$1" ]; }
+GENERATE_TLS=false
+if tls_exists "$TLS_CERT" && tls_exists "$TLS_KEY"; then
+  :
+elif tls_exists "$TLS_CERT" || tls_exists "$TLS_KEY"; then
+  if tls_exists "$TLS_CERT"; then tls_lone=$TLS_CERT tls_missing=$TLS_KEY; else tls_lone=$TLS_KEY tls_missing=$TLS_CERT; fi
+  echo "Error: $tls_lone exists but $tls_missing does not. The installer never overwrites half of a TLS pair: restore $tls_missing, or move $tls_lone aside so that a new self-signed pair is generated. Nothing was changed." >&2
+  exit 2
+else
+  GENERATE_TLS=true
+fi
+
 # A Fresh Install has neither account. Only then (or with --activate) does the
 # installer decide whether the Browser runs; Upgrades and reruns keep the choice.
 FRESH_INSTALL=false
@@ -286,6 +303,41 @@ if ! id kiosk >/dev/null 2>&1 && id kioskctl >/dev/null 2>&1; then
     echo "Error: /var/lib/kiosk already exists, so it cannot become the new home of the 'kioskctl' account. Move it aside before installing. Nothing was changed." >&2
     exit 2
   fi
+fi
+
+# What this bundle deploys, and where. Root-owned; compared on every rerun.
+DEPLOY_SRC=("$BIN" "$SOURCE_DIR/scripts/kioskctl-session")
+DEPLOY_DST=(/usr/local/bin/kioskctl "$TARGET/scripts/kioskctl-session")
+for file in index.html app.js style.css; do
+  DEPLOY_SRC+=("$SOURCE_DIR/web/$file") DEPLOY_DST+=("$TARGET/web/$file")
+done
+for unit in kioskctl-agent.service kioskctl-browser.service; do
+  DEPLOY_SRC+=("$SOURCE_DIR/systemd/$unit") DEPLOY_DST+=("/etc/systemd/system/$unit")
+done
+
+# same_content A B — both are regular files with the same SHA-256 checksum.
+same_content() {
+  local a b
+  [ -f "$1" ] && [ -f "$2" ] || return 1
+  a=$(sha256sum < "$1") && b=$(sha256sum < "$2") && [ "$a" = "$b" ]
+}
+
+# A rerun is unchanged when the Kiosk Account exists (no migration) and the
+# installed binary, web assets, session script and units have the checksums of
+# this bundle, with the config, the TLS pair and the state directories in place.
+# An unchanged rerun deploys nothing and restarts nothing. Any difference is an
+# Upgrade: redeploy and restart.
+UNCHANGED=false
+if ! $FRESH_INSTALL && ! $LEGACY_MIGRATION && [ -f "$CONFIG" ] && ! $GENERATE_TLS \
+   && [ -d "$PROFILE_DIR" ] && [ -d "$SCREENSAVER_DIR" ]; then
+  UNCHANGED=true
+  for i in "${!DEPLOY_SRC[@]}"; do
+    same_content "${DEPLOY_SRC[i]}" "${DEPLOY_DST[i]}" || { UNCHANGED=false; break; }
+  done
+fi
+UPGRADE=false
+if ! $UNCHANGED && ! $FRESH_INSTALL && ! $LEGACY_MIGRATION; then
+  UPGRADE=true
 fi
 
 # Where to look when a stop, start or migration step fails.
@@ -411,47 +463,91 @@ else
 fi
 
 # Add kiosk to supplementary groups (seat, video, render, input, audio)
+# (only missing memberships, so a rerun leaves the account untouched).
+kiosk_groups=" $(id -nG kiosk) "
 for group in seat video render input audio; do
-  getent group "$group" >/dev/null 2>&1 && usermod -a -G "$group" kiosk
+  if getent group "$group" >/dev/null 2>&1 && [[ $kiosk_groups != *" $group "* ]]; then
+    usermod -a -G "$group" kiosk
+  fi
 done
 
-# Backup existing config
-[ ! -f "$CONFIG" ] || cp -a "$CONFIG" "${CONFIG}.backup-${STAMP}"
+# Back up the config before an Upgrade or migration, only when it differs from
+# the newest backup. The installer itself never rewrites an existing config.
+# Only the installer's own backup-YYYYmmdd-HHMMSS[-N] names count, ordered by
+# timestamp and then N (not by glob order, which puts -10 before -2).
+backup_config() {
+  local backup newest="" newest_key=-1 newest_n=-1 key n name
+  [ -f "$CONFIG" ] || return 0
+  for backup in "$CONFIG".backup-*; do
+    [ -f "$backup" ] || continue
+    [[ ${backup#"$CONFIG".backup-} =~ ^([0-9]{8})-([0-9]{6})(-([0-9]+))?$ ]] || continue
+    key=$((10#${BASH_REMATCH[1]}${BASH_REMATCH[2]})) n=$((10#${BASH_REMATCH[4]:-0}))
+    if ((key > newest_key || (key == newest_key && n > newest_n))); then
+      newest=$backup newest_key=$key newest_n=$n
+    fi
+  done
+  if [ -n "$newest" ] && same_content "$CONFIG" "$newest"; then
+    echo "Config unchanged since the backup $newest; no new backup."
+    return 0
+  fi
+  name="$CONFIG.backup-$STAMP" n=1
+  while [ -e "$name" ] || [ -L "$name" ]; do name="$CONFIG.backup-$STAMP-$((n++))"; done
+  cp -a "$CONFIG" "$name"
+  echo "Backed up the config to $name"
+}
 
-# --- Application files (root-owned) ---
-install -d -m 0755 "$TARGET" "$TARGET/web" "$TARGET/scripts" \
-  /etc/kioskctl /etc/kioskctl/plugins.d /etc/systemd/system \
-  /var/lib/kioskctl /var/lib/kioskctl/plugins /run/kioskctl
-install -m 0644 "$SOURCE_DIR/web/index.html" "$SOURCE_DIR/web/app.js" "$SOURCE_DIR/web/style.css" "$TARGET/web/"
-install -m 0755 "$SOURCE_DIR/scripts/kioskctl-session" "$TARGET/scripts/"
-install -m 0755 "$BIN" /usr/local/bin/kioskctl
+if $UNCHANGED; then
+  echo "Unchanged rerun: the installed binary, web assets, session script and units match this bundle. Nothing was deployed or backed up, and no service needs a restart."
+else
+  backup_config
 
-# Install default config if none exists: root-owned, readable by the Browser session.
-if [ ! -f "$CONFIG" ]; then
-  install -m 0640 -o root -g kiosk "$SOURCE_DIR/examples/config.yaml" "$CONFIG"
+  # --- Application files (root-owned) ---
+  install -d -m 0755 "$TARGET" "$TARGET/web" "$TARGET/scripts" \
+    /etc/kioskctl /etc/kioskctl/plugins.d /etc/systemd/system \
+    /var/lib/kioskctl /var/lib/kioskctl/plugins /run/kioskctl
+  install -m 0644 "$SOURCE_DIR/web/index.html" "$SOURCE_DIR/web/app.js" "$SOURCE_DIR/web/style.css" "$TARGET/web/"
+  install -m 0755 "$SOURCE_DIR/scripts/kioskctl-session" "$TARGET/scripts/"
+  install -m 0755 "$BIN" /usr/local/bin/kioskctl
+
+  # Install default config if none exists: root-owned, readable by the Browser session.
+  if [ ! -f "$CONFIG" ]; then
+    install -m 0640 -o root -g kiosk "$SOURCE_DIR/examples/config.yaml" "$CONFIG"
+  fi
+
+  # --- Kiosk-written state (owned by the Kiosk Account, not recursive) ---
+  install -d -m 0700 -o kiosk -g kiosk "$PROFILE_DIR"
+  install -d -m 0755 -o kiosk -g kiosk "$SCREENSAVER_DIR"
+
+  # TLS certificates (self-signed, for local use only). An existing directory
+  # and pair keep their owner and mode.
+  [ -d "$CERT_DIR" ] || install -d -m 0700 "$CERT_DIR"
+  if $GENERATE_TLS; then
+    echo "Generating a self-signed TLS pair in $CERT_DIR…"
+    openssl req -x509 -newkey rsa:4096 -keyout "$TLS_KEY" -out "$TLS_CERT" \
+        -days 365 -nodes -subj "/CN=kioskctl" 2>/dev/null
+    chown -R root:kiosk "$CERT_DIR"
+  else
+    echo "Keeping the existing TLS pair in $CERT_DIR."
+  fi
+
+  echo "Verifying config..."
+  /usr/local/bin/kioskctl --config "$CONFIG" check-config
+
+  # --- Systemd units ---
+  install -m 0644 "$SOURCE_DIR/systemd/kioskctl-agent.service" "$SOURCE_DIR/systemd/kioskctl-browser.service" /etc/systemd/system/
+  trap - ERR
+  service_step "reloading systemd units" systemctl daemon-reload
+
+  if $UPGRADE; then
+    # Restart the Agent with the new files; restart the Browser only if it is
+    # running, so the enabled/disabled choice is kept.
+    service_step "enabling the Agent" systemctl enable kioskctl-agent.service
+    service_step "restarting the Agent" systemctl restart kioskctl-agent.service
+    service_step "restarting the running Browser" systemctl try-restart kioskctl-browser.service
+  else
+    service_step "starting the Agent" systemctl enable --now kioskctl-agent.service
+  fi
 fi
-
-# --- Kiosk-written state (owned by the Kiosk Account, not recursive) ---
-install -d -m 0700 -o kiosk -g kiosk "$PROFILE_DIR"
-install -d -m 0755 -o kiosk -g kiosk "$SCREENSAVER_DIR"
-
-# TLS certificates (self-signed, for local use only)
-CERT_DIR=/etc/kioskctl/tls
-install -d -m 0700 "$CERT_DIR"
-openssl req -x509 -newkey rsa:4096 -keyout "$CERT_DIR/server.key" -out "$CERT_DIR/server.crt" \
-    -days 365 -nodes -subj "/CN=kioskctl" 2>/dev/null
-chown -R root:kiosk "$CERT_DIR"
-
-echo "Verifying config..."
-/usr/local/bin/kioskctl --config "$CONFIG" check-config
-
-# --- Systemd units ---
-install -m 0644 "$SOURCE_DIR/systemd/kioskctl-agent.service" "$SOURCE_DIR/systemd/kioskctl-browser.service" /etc/systemd/system/
-trap - ERR
-service_step "reloading systemd units" systemctl daemon-reload
-
-# Start the Agent
-service_step "starting the Agent" systemctl enable --now kioskctl-agent.service
 
 # Xwayland is optional: the Browser runs as a native Wayland client.
 if ! command -v Xwayland >/dev/null 2>&1; then
@@ -474,4 +570,4 @@ else
   fi
 fi
 
-echo "kioskctl installed. Backup suffix: $STAMP"
+echo "kioskctl installed."
