@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The default `system.session_service` is now `kioskctl-browser.service` (was `getty@tty1.service`) in the built-in defaults and `examples/config.yaml`. A config that omits the setting now names the Browser unit. An explicit value is kept, existing configs are not rewritten, and `system.tty` is unchanged.
 - **Breaking:** the installer no longer installs Drivers. `mesa` and the audio stack (`pipewire`, `pipewire-audio`, `pipewire-alsa`, `pipewire-pulse`, `wireplumber`, `alsa-card-profiles`, `alsa-utils`, `rtkit`) left the runtime package list; install the GPU and audio packages for your hardware yourself. The installer still installs cage, chromium, wlr-randr, seatd, the utilities and the fonts, and a Fresh Install succeeds with no Driver present.
 - `install.sh --dry-run` now only prints the package list and exits 0. Before, it printed the list and then carried on with a full install (account, files, TLS, Agent start).
 - **Breaking:** Removed the getty autologin template (`systemd/getty@tty1.service.d/kioskctl-autologin.conf`) and the unused tty1 login profile (`scripts/kioskctl-bash-profile`). Neither is shipped in the release bundle any more. Console autologin is not supported: the Kiosk Account (`kiosk`) uses `nologin`, and the Session runs only through `kioskctl-browser.service`. `scripts/matrix-smoke.sh` now reports that unit instead of `getty@tty1.service`.

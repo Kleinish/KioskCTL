@@ -37,7 +37,7 @@ admin:
     token: CHANGE_ME
 system:
   kiosk_user: kiosk
-  session_service: getty@tty1.service
+  session_service: kioskctl-browser.service
   tty: tty1
   runtime_dir: auto
   wayland_display: auto
