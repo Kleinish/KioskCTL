@@ -22,8 +22,8 @@ done
 # Already-installed packages are left alone (pacman --needed).
 # No Drivers: hardware-facing packages (mesa, the PipeWire/ALSA audio stack,
 # Intel/AMD GPU and firmware packages) are the Operator's to install, so a
-# Fresh Install never overrides their GPU or audio choice. `kioskctl doctor`
-# reports a missing GPU or audio Driver. See docs/INSTALLATION.md.
+# Fresh Install never overrides their GPU or audio choice. See
+# docs/INSTALLATION.md.
 
 # Kiosk runtime: cage, chromium, wlr-randr, seatd
 declare -a RUNTIME_KIOSK=(cage chromium wlr-randr seatd)
@@ -70,28 +70,26 @@ fi
 
 # --- Install runtime packages (Arch pacman) ---
 # Available in both local-binary and release-download modes.
-# --dry-run prints the grouped list and exits 0 without installing anything
-# or changing any account or file.
-install_runtime_packages() {
-  if $DRY_RUN; then
-    echo "Would install the following runtime packages:"
-    echo ""
-    echo "Kiosk runtime:"
-    printf '  %s\n' "${RUNTIME_KIOSK[@]}"
-    echo ""
-    echo "Utilities:"
-    printf '  %s\n' "${RUNTIME_UTILITIES[@]}"
-    echo ""
-    echo "Fonts:"
-    printf '  %s\n' "${RUNTIME_FONTS[@]}"
-    echo ""
-    echo "Total: ${#RUNTIME_ALL[@]} packages"
-    echo ""
-    echo "Drivers (GPU and audio packages) are not installed: install them yourself, see docs/INSTALLATION.md."
-    echo "Dry run: nothing was installed or changed."
-    exit 0
-  fi
+# --dry-run prints the grouped list (print_runtime_packages) and exits 0 at
+# the call site, before any package, account or file is changed.
+print_runtime_packages() {
+  echo "Would install the following runtime packages:"
+  echo ""
+  echo "Kiosk runtime:"
+  printf '  %s\n' "${RUNTIME_KIOSK[@]}"
+  echo ""
+  echo "Utilities:"
+  printf '  %s\n' "${RUNTIME_UTILITIES[@]}"
+  echo ""
+  echo "Fonts:"
+  printf '  %s\n' "${RUNTIME_FONTS[@]}"
+  echo ""
+  echo "Total: ${#RUNTIME_ALL[@]} packages"
+  echo ""
+  echo "Drivers (GPU and audio packages) are not installed: install them yourself, see docs/INSTALLATION.md."
+}
 
+install_runtime_packages() {
   echo "Installing runtime packages… (pacman --needed)"
   local failed=""
   for group_name in kiosk utilities fonts; do
@@ -384,6 +382,11 @@ service_step() {
 }
 
 # --- Install runtime packages ---
+if $DRY_RUN; then
+  print_runtime_packages
+  echo "Dry run: no package, account or file was changed."
+  exit 0
+fi
 install_runtime_packages
 
 # --- User / group ---

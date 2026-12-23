@@ -1,6 +1,6 @@
 # Installation — Arch Linux
 
-Supported system is Linux x86_64/aarch64 with systemd. Rust 1.88+, a C compiler, and standard development headers are needed to build. The installer supports Arch Linux only (ADR 0001).
+Supported system is Linux x86_64/aarch64 with systemd. Rust 1.88+, a C compiler, and standard development headers are needed to build. The installer supports Arch Linux only (ADR 0001). It installs the runtime baseline listed below; PipeWire/PulseAudio tools (for volume control) and the GPU stack are yours to install.
 
 ```bash
 cargo test
