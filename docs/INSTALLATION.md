@@ -1,12 +1,30 @@
 # Installation — Arch Linux
 
-Supported system is Linux x86_64/aarch64 with systemd. Rust 1.88+, a C compiler, and standard development headers are needed to build. Chromium, Cage (or another compositor), `wlr-randr`, `curl`, udev, and PipeWire/PulseAudio tools support runtime features.
+Supported system is Linux x86_64/aarch64 with systemd. Rust 1.88+, a C compiler, and standard development headers are needed to build. The installer supports Arch Linux only (ADR 0001). It installs the runtime baseline listed below; PipeWire/PulseAudio tools (for volume control) and the GPU stack are yours to install.
 
 ```bash
 cargo test
 cargo build --release
 sudo ./install.sh
 ```
+
+### Packages the installer installs
+
+The installer runs `pacman --needed -Sy` for this baseline; packages that are
+already installed are left alone. `./install.sh --dry-run` prints the same list
+and exits without changing anything.
+
+| Group | Packages |
+|---|---|
+| Kiosk runtime | `cage`, `chromium`, `wlr-randr`, `seatd` |
+| Utilities | `brightnessctl`, `ca-certificates`, `curl`, `unzip` |
+| Fonts | `noto-fonts`, `noto-fonts-emoji` |
+
+The installer installs no **Drivers** (hardware-facing packages): not `mesa`,
+and not the audio stack (`pipewire`, `pipewire-audio`, `pipewire-alsa`,
+`pipewire-pulse`, `wireplumber`, `alsa-card-profiles`, `alsa-utils`, `rtkit`).
+Install the GPU and audio packages that suit your hardware yourself; a Fresh
+Install succeeds without them.
 
 To install a CI-built binary: `KIOSKCTL_BINARY=/path/to/kioskctl sudo -E ./install.sh`.
 In this mode the installer takes the companion files (`examples/`, `scripts/`,
