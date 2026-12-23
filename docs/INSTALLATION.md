@@ -128,12 +128,12 @@ Launcher App is an X11-only program, or to silence Cage's harmless
 missing-Xwayland error in the journal. If Xwayland is missing, the installer
 prints a warning and still finishes.
 
-### Kiosk session
+### Session
 
-The Kiosk session runs only through the Browser unit,
-`kioskctl-browser.service`, as the `kiosk` account. Console autologin is not
-supported: the `kiosk` account's shell is `nologin`, so it cannot log in on a
-console, and the installer deploys no getty autologin drop-in. Use
+The Session runs only through the Browser unit, `kioskctl-browser.service`,
+as the Kiosk Account (`kiosk`). Console autologin is not supported: the Kiosk
+Account's shell is `nologin`, so it cannot log in on a console, and the
+installer deploys no getty autologin drop-in. Use
 `kioskctl enable` and the Browser unit (see
 [Activating the kiosk](#activating-the-kiosk)) to start the Kiosk at boot.
 

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Breaking:** Removed the getty autologin template (`systemd/getty@tty1.service.d/kioskctl-autologin.conf`) and the unused tty1 login profile (`scripts/kioskctl-bash-profile`). Neither is shipped in the release bundle any more. Console autologin is not supported: the `kiosk` account uses `nologin`, and the Kiosk session runs only through `kioskctl-browser.service`. `scripts/matrix-smoke.sh` now reports that unit instead of `getty@tty1.service`.
+- **Breaking:** Removed the getty autologin template (`systemd/getty@tty1.service.d/kioskctl-autologin.conf`) and the unused tty1 login profile (`scripts/kioskctl-bash-profile`). Neither is shipped in the release bundle any more. Console autologin is not supported: the Kiosk Account (`kiosk`) uses `nologin`, and the Session runs only through `kioskctl-browser.service`. `scripts/matrix-smoke.sh` now reports that unit instead of `getty@tty1.service`.
 - Added an audit test (`tests/legacy_account_audit.rs`) that fails when live code or docs name the Legacy Account (`kioskctl` as a system account) outside migration and conflict handling, and a test that `kioskctl doctor` keeps a passing `kiosk-user` check for `kiosk`.
 - Installer reruns are repeatable. When the checksums of the installed binary, web assets, session script and units match the bundle, a rerun deploys nothing, makes no backup and restarts no service. Any difference is an Upgrade: the files are redeployed, `daemon-reload` runs, the Agent restarts, and the Browser restarts only if it is running.
 - The config is backed up before an Upgrade or migration only when it differs from the newest backup.

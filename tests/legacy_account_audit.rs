@@ -8,7 +8,8 @@
 //!
 //! `docs/archive/` and `CHANGELOG.md` are history and are not audited.
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::process::Command;
 
 /// Files that are migration or conflict handling as a whole.
 const ALLOWED_FILES: &[(&str, &str)] = &[
@@ -37,17 +38,57 @@ const SKIPPED: &[&str] = &["docs/archive", "CHANGELOG.md", "target", ".git"];
 
 const NAME: &str = "kioskctl";
 
+/// Commands whose arguments name accounts.
+const ACCOUNT_TOOLS: &[&str] = &[
+    "useradd", "userdel", "usermod", "groupadd", "groupdel", "groupmod", "chown", "chgrp",
+];
+
+/// Option or key names (dashes and a trailing `=` or `:` removed) that take an
+/// account: `--autologin kioskctl`, `-u kioskctl`, `User=kioskctl`,
+/// `kiosk_user: kioskctl`, `install -o kioskctl -g kioskctl`.
+const ACCOUNT_OPTIONS: &[&str] = &[
+    "autologin",
+    "u",
+    "iu",
+    "user",
+    "uid",
+    "o",
+    "owner",
+    "g",
+    "group",
+    "gid",
+    "supplementarygroups",
+    "kiosk_user",
+];
+
+/// Words that, right before the name, make it an account: `id kioskctl`,
+/// `getent passwd kioskctl`, "the user 'kioskctl'", "legacy kioskctl".
+const WORDS_BEFORE_ACCOUNT: &[&str] = &["id", "passwd", "account", "legacy"];
+
+/// Words that, right after the name, make it an account: "`kioskctl` user".
+const WORDS_AFTER_ACCOUNT: &[&str] = &[
+    "account", "accounts", "user", "users", "group", "groups", "system", "home",
+];
+
+/// Commands whose `-u` takes a unit, not a user.
+const UNIT_TOOLS: &[&str] = &["journalctl", "systemctl"];
+
 fn is_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '-'
 }
 
-/// Byte offsets of every `kioskctl` that is a whole word, not part of a path
-/// (`/usr/local/bin/kioskctl`, `/etc/kioskctl`) or a longer name
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+}
+
+/// Byte offsets of every `kioskctl` (any case) that is a whole word, not part
+/// of a path (`/usr/local/bin/kioskctl`, `/etc/kioskctl`) or a longer name
 /// (`kioskctl-agent`, `kioskctl_token`, `KIOSKCTL_CONFIG`).
-fn standalone(line: &str) -> Vec<usize> {
+fn whole_word_names(line: &str) -> Vec<usize> {
+    let lower = line.to_ascii_lowercase(); // same byte offsets as `line`
     let mut found = Vec::new();
     let mut from = 0;
-    while let Some(pos) = line[from..].find(NAME) {
+    while let Some(pos) = lower[from..].find(NAME) {
         let start = from + pos;
         let end = start + NAME.len();
         from = end;
@@ -70,13 +111,18 @@ fn standalone(line: &str) -> Vec<usize> {
     found
 }
 
-fn word_before(line: &str, start: usize) -> String {
-    line[..start]
+/// The token right before `start`, lowercased, without quotes, leading dashes
+/// or a trailing `=`/`:`: `--user=` -> `user`, `"kiosk_user":"` -> `kiosk_user`.
+fn option_before(line: &str, start: usize) -> String {
+    let token = line[..start]
         .trim_end_matches(['\'', '"', '`', ' ', '\t'])
-        .rsplit([' ', '\t', '(', '['])
+        .rsplit([' ', '\t', '(', '[', '{', ','])
         .next()
-        .unwrap_or("")
+        .unwrap_or("");
+    token
         .trim_matches(['\'', '"', '`'])
+        .trim_start_matches('-')
+        .trim_end_matches(['=', ':', '\'', '"'])
         .to_ascii_lowercase()
 }
 
@@ -89,101 +135,125 @@ fn word_after(line: &str, end: usize) -> String {
         .to_ascii_lowercase()
 }
 
+/// The shell command (between `;`, `&&`, `||` and `|`) that contains `at`.
+fn command_around(line: &str, at: usize) -> &str {
+    let begin = line[..at].rfind([';', '&', '|']).map_or(0, |i| i + 1);
+    let end = line[at..]
+        .find([';', '&', '|'])
+        .map_or(line.len(), |i| at + i);
+    &line[begin..end]
+}
+
 /// True when the line names `kioskctl` as a system account.
 fn names_legacy_account(line: &str) -> bool {
-    const ACCOUNT_TOOLS: &[&str] = &[
-        "useradd", "userdel", "usermod", "groupadd", "groupdel", "groupmod", "chown",
-    ];
-    const BEFORE: &[&str] = &[
-        "--autologin",
-        "-u",
-        "id",
-        "passwd",
-        "user",
-        "group",
-        "account",
-        "user=",
-        "group=",
-        "legacy",
-    ];
-    const AFTER: &[&str] = &[
-        "account", "accounts", "user", "users", "group", "groups", "system", "home",
-    ];
-    let hits = standalone(line);
-    if hits.is_empty() {
-        return false;
-    }
-    let words: Vec<&str> = line
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .collect();
-    if ACCOUNT_TOOLS.iter().any(|t| words.contains(t)) {
-        return true;
-    }
-    hits.into_iter().any(|start| {
+    whole_word_names(line).into_iter().any(|start| {
         let end = start + NAME.len();
-        let before = word_before(line, start);
-        let glued = line[..start].rsplit([' ', '\t']).next().unwrap_or("");
-        line[..start].ends_with("/home/")
-            || line[..start].ends_with("kioskctl:")
-            || line[end..].starts_with(":kioskctl")
+        let command = command_around(line, start);
+        let option = option_before(line, start);
+        let unit_option = option == "u" && words(command).any(|w| UNIT_TOOLS.contains(&w));
+        words(command).any(|w| ACCOUNT_TOOLS.contains(&w))
+            || line[..start].ends_with("/home/")
+            || line[..start].to_ascii_lowercase().ends_with("kioskctl:")
+            || line[end..].to_ascii_lowercase().starts_with(":kioskctl")
             || line[end..].starts_with(":x:")
-            || line[..start]
-                .trim_end_matches(['\'', '"', ' ', '\t', ':', '='])
-                .ends_with("kiosk_user")
-            || BEFORE.contains(&before.as_str())
-            || BEFORE.contains(&glued.to_ascii_lowercase().trim_matches(['\'', '"']))
-            || AFTER.contains(&word_after(line, end).as_str())
+            || (ACCOUNT_OPTIONS.contains(&option.as_str()) && !unit_option)
+            || WORDS_BEFORE_ACCOUNT.contains(&option.as_str())
+            || WORDS_AFTER_ACCOUNT.contains(&word_after(line, end).as_str())
     })
 }
 
-fn repo_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
-    let mut entries: Vec<_> = fs::read_dir(dir).unwrap().flatten().collect();
-    entries.sort_by_key(|e| e.path());
-    for entry in entries {
+fn relative(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Tracked files when `root` is a git checkout (so untracked build output such
+/// as `dist/` is ignored), otherwise every file under `root`.
+fn repo_files(root: &Path) -> Vec<String> {
+    let toplevel = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--show-toplevel"])
+        .output();
+    let is_checkout = toplevel.as_ref().is_ok_and(|o| {
+        o.status.success()
+            && fs::canonicalize(String::from_utf8_lossy(&o.stdout).trim()).ok()
+                == fs::canonicalize(root).ok()
+    });
+    let mut files = Vec::new();
+    if is_checkout {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["ls-files", "-z"])
+            .output()
+            .expect("git ls-files");
+        assert!(out.status.success(), "git ls-files failed");
+        files.extend(
+            String::from_utf8_lossy(&out.stdout)
+                .split('\0')
+                .filter(|f| !f.is_empty())
+                .map(str::to_owned),
+        );
+    } else {
+        walk(root, root, &mut files);
+    }
+    files.retain(|rel| {
+        !SKIPPED
+            .iter()
+            .any(|s| rel == s || rel.starts_with(&format!("{s}/")))
+    });
+    files.sort();
+    files
+}
+
+fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    for entry in fs::read_dir(dir).unwrap().flatten() {
         let path = entry.path();
-        let rel = path
-            .strip_prefix(root)
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        if SKIPPED.iter().any(|s| rel == *s) {
-            continue;
-        }
-        if path.is_dir() {
-            repo_files(root, &path, out);
+        if entry.file_type().unwrap().is_dir() {
+            walk(root, &path, out);
         } else {
-            out.push(path);
+            out.push(relative(root, &path));
         }
     }
+}
+
+/// Markdown heading level and text, ignoring `#` lines in code blocks.
+fn heading(line: &str) -> Option<(usize, &str)> {
+    let level = line.chars().take_while(|&c| c == '#').count();
+    (level > 0 && line[level..].starts_with(' ')).then(|| (level, line[level..].trim()))
 }
 
 /// Every Legacy Account reference outside the allowed files and sections, as
 /// `path:line: text`.
 fn violations(root: &Path) -> Vec<String> {
-    let mut files = Vec::new();
-    repo_files(root, root, &mut files);
     let mut found = Vec::new();
-    for path in files {
-        let rel = path
-            .strip_prefix(root)
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
+    for rel in repo_files(root) {
         if ALLOWED_FILES.iter().any(|(f, _)| *f == rel) {
             continue;
         }
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue; // binary file
+        let Ok(text) = fs::read_to_string(root.join(&rel)) else {
+            continue; // binary or deleted file
         };
-        let mut heading = String::new();
+        let markdown = rel.ends_with(".md");
+        let mut in_code = false;
+        // Level of the allowed section we are in; its subsections stay allowed.
+        let mut allowed_level: Option<usize> = None;
         for (n, line) in text.lines().enumerate() {
-            if rel.ends_with(".md") && line.starts_with('#') {
-                heading = line.trim_start_matches('#').trim().to_owned();
+            if markdown && line.trim_start().starts_with("```") {
+                in_code = !in_code;
             }
-            let allowed = ALLOWED_SECTIONS
-                .iter()
-                .any(|(f, h)| *f == rel && *h == heading);
-            if !allowed && names_legacy_account(line) {
+            if let Some((level, title)) = heading(line).filter(|_| markdown && !in_code) {
+                if allowed_level.is_none_or(|allowed| level <= allowed) {
+                    allowed_level = ALLOWED_SECTIONS
+                        .iter()
+                        .any(|(f, h)| *f == rel && *h == title)
+                        .then_some(level);
+                }
+            }
+            if allowed_level.is_none() && names_legacy_account(line) {
                 found.push(format!("{rel}:{}: {}", n + 1, line.trim()));
             }
         }
@@ -212,12 +282,12 @@ fn allowed_files_and_sections_exist() {
             "allowlisted file missing: {file}"
         );
     }
-    for (file, heading) in ALLOWED_SECTIONS {
+    for (file, section) in ALLOWED_SECTIONS {
         let text = fs::read_to_string(root.join(file)).unwrap();
         assert!(
             text.lines()
-                .any(|l| l.starts_with('#') && l.trim_start_matches('#').trim() == *heading),
-            "allowlisted section missing: {file} # {heading}"
+                .any(|l| heading(l).is_some_and(|(_, title)| title == *section)),
+            "allowlisted section missing: {file} # {section}"
         );
     }
 }
@@ -244,6 +314,16 @@ fn flags_account_references() {
         "  kiosk_user: kioskctl",
         r#"{"kiosk_user":"kioskctl"}"#,
         "Found the legacy kioskctl install",
+        "sudo -iu kioskctl",
+        "runuser --user kioskctl -- true",
+        "runuser --user=kioskctl -- true",
+        "systemd-run --uid=kioskctl true",
+        "install -o kioskctl -m 0644 a b",
+        "install -g kioskctl -m 0644 a b",
+        "chgrp kioskctl /var/lib/kioskctl",
+        "SupplementaryGroups=kioskctl",
+        "Kioskctl user",
+        "groupmod -n kiosk KIOSKCTL",
     ] {
         assert!(names_legacy_account(line), "not flagged: {line}");
     }
@@ -270,9 +350,36 @@ fn ignores_application_names_and_paths() {
         "the kiosk user runs Chromium",
         "use kioskctl::hardware;",
         "cd /var/lib && chown kiosk:kiosk kioskctl/chromium",
+        "journalctl -u kioskctl -n 40",
+        "chown root:root /usr/local/bin/x && kioskctl doctor",
+        "sudo -u kiosk kioskctl doctor",
     ] {
         assert!(!names_legacy_account(line), "falsely flagged: {line}");
     }
+}
+
+#[test]
+fn allowed_section_covers_subsections_and_ignores_code_comments() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("docs")).unwrap();
+    fs::write(
+        dir.path().join("docs/INSTALLATION.md"),
+        "## Migrating from the Legacy Account\n\
+         id kioskctl\n\
+         ### Details\n\
+         usermod -l kiosk kioskctl\n\
+         ```bash\n\
+         # not a heading\n\
+         ```\n\
+         getent passwd kioskctl\n\
+         ## Activating\n\
+         The `kioskctl` account.\n",
+    )
+    .unwrap();
+    assert_eq!(
+        violations(dir.path()),
+        vec!["docs/INSTALLATION.md:10: The `kioskctl` account.".to_owned()]
+    );
 }
 
 #[test]
