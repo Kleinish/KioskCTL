@@ -1,7 +1,7 @@
-//! The default `system.session_service` is the Browser unit
-//! `kioskctl-browser.service` (#50). An explicit value is still honored,
-//! loading never rewrites the config file, and `system.tty` keeps its
-//! meaning and its `tty1` default.
+//! The default `system.session_service` is `kioskctl-browser.service`, the
+//! unit that runs the Browser (#50). An explicit value is kept in the
+//! effective config, loading never rewrites the config file, and
+//! `system.tty` keeps its meaning and its `tty1` default.
 use serde_json::Value;
 use std::path::Path;
 use std::process::Command;
