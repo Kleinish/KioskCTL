@@ -20,13 +20,13 @@ done
 # --- Runtime packages (grouped by purpose) ---
 # Separate from build-only packages (Rust, cargo, gcc, etc.).
 # Already-installed packages are left alone (pacman --needed).
+# No Drivers: hardware-facing packages (mesa, the PipeWire/ALSA audio stack,
+# Intel/AMD GPU and firmware packages) are the Operator's to install, so a
+# Fresh Install never overrides their GPU or audio choice. `kioskctl doctor`
+# reports a missing GPU or audio Driver. See docs/INSTALLATION.md.
 
-# Kiosk runtime: cage, chromium, wlr-randr, seatd, mesa
-declare -a RUNTIME_KIOSK=(cage chromium wlr-randr seatd mesa)
-
-# Audio: pipewire, pipewire-audio, pipewire-alsa, pipewire-pulse, wireplumber,
-#         alsa-card-profiles, alsa-utils, rtkit
-declare -a RUNTIME_AUDIO=(pipewire pipewire-audio pipewire-alsa pipewire-pulse wireplumber alsa-card-profiles alsa-utils rtkit)
+# Kiosk runtime: cage, chromium, wlr-randr, seatd
+declare -a RUNTIME_KIOSK=(cage chromium wlr-randr seatd)
 
 # Utilities: brightnessctl, ca-certificates, curl, unzip
 declare -a RUNTIME_UTILITIES=(brightnessctl ca-certificates curl unzip)
@@ -37,7 +37,6 @@ declare -a RUNTIME_FONTS=(noto-fonts noto-fonts-emoji)
 # All runtime packages (concatenated from groups)
 declare -a RUNTIME_ALL=(
   "${RUNTIME_KIOSK[@]}"
-  "${RUNTIME_AUDIO[@]}"
   "${RUNTIME_UTILITIES[@]}"
   "${RUNTIME_FONTS[@]}"
 )
@@ -71,16 +70,14 @@ fi
 
 # --- Install runtime packages (Arch pacman) ---
 # Available in both local-binary and release-download modes.
-# --dry-run prints the grouped list and exits 0 without installing.
+# --dry-run prints the grouped list and exits 0 without installing anything
+# or changing any account or file.
 install_runtime_packages() {
   if $DRY_RUN; then
     echo "Would install the following runtime packages:"
     echo ""
     echo "Kiosk runtime:"
     printf '  %s\n' "${RUNTIME_KIOSK[@]}"
-    echo ""
-    echo "Audio:"
-    printf '  %s\n' "${RUNTIME_AUDIO[@]}"
     echo ""
     echo "Utilities:"
     printf '  %s\n' "${RUNTIME_UTILITIES[@]}"
@@ -89,12 +86,15 @@ install_runtime_packages() {
     printf '  %s\n' "${RUNTIME_FONTS[@]}"
     echo ""
     echo "Total: ${#RUNTIME_ALL[@]} packages"
-    return 0
+    echo ""
+    echo "Drivers (GPU and audio packages) are not installed: install them yourself, see docs/INSTALLATION.md."
+    echo "Dry run: nothing was installed or changed."
+    exit 0
   fi
 
   echo "Installing runtime packages… (pacman --needed)"
   local failed=""
-  for group_name in kiosk audio utilities fonts; do
+  for group_name in kiosk utilities fonts; do
     local -n _group="RUNTIME_${group_name^^}"
     echo "  Installing ${group_name} group (${#_group[@]} packages)…"
     if ! pacman --needed -Sy "${_group[@]}" --noconfirm 2>&1; then

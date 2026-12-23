@@ -308,11 +308,6 @@ if ! grep -q "Kiosk runtime:" "$WORKDIR/out6.log"; then
   DRY_OK=false
 fi
 
-if ! grep -q "Audio:" "$WORKDIR/out6.log"; then
-  fail "--dry-run: missing 'Audio:' group"
-  DRY_OK=false
-fi
-
 if ! grep -q "Utilities:" "$WORKDIR/out6.log"; then
   fail "--dry-run: missing 'Utilities:' group"
   DRY_OK=false
@@ -323,8 +318,8 @@ if ! grep -q "Fonts:" "$WORKDIR/out6.log"; then
   DRY_OK=false
 fi
 
-if ! grep -q "Total: 19 packages" "$WORKDIR/out6.log"; then
-  fail "--dry-run: should show 'Total: 19 packages'"
+if ! grep -q "Total: 10 packages" "$WORKDIR/out6.log"; then
+  fail "--dry-run: should show 'Total: 10 packages'"
   DRY_OK=false
 fi
 
@@ -336,7 +331,7 @@ else
 fi
 
 # Check individual packages
-for pkg in cage chromium wlr-randr seatd mesa; do
+for pkg in cage chromium wlr-randr seatd; do
   if ! grep -q "$pkg" "$WORKDIR/out6.log"; then
     fail "--dry-run: missing package '$pkg' in output"
     DRY_OK=false
@@ -369,10 +364,9 @@ else
 fi
 
 if grep -q "Kiosk runtime:" "$WORKDIR/out7.log" && \
-   grep -q "Audio:" "$WORKDIR/out7.log" && \
    grep -q "Utilities:" "$WORKDIR/out7.log" && \
    grep -q "Fonts:" "$WORKDIR/out7.log" && \
-   grep -q "Total: 19 packages" "$WORKDIR/out7.log"; then
+   grep -q "Total: 10 packages" "$WORKDIR/out7.log"; then
   pass "--dry-run local: prints grouped packages"
 else
   fail "--dry-run local: missing groups ($(cat "$WORKDIR/out7.log"))"
