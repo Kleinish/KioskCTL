@@ -110,10 +110,52 @@ assert_unchanged() {
 # try-restart is not an activation change: it restarts only a running Browser.
 browser_activation_call='^systemctl (enable|disable|start|stop|restart|mask) (--now )?([^ ]+ )*kioskctl-browser|^kioskctl .*(enable|disable)$'
 
+# --- Runtime packages: a baseline only, never a Driver ---------------------
+# Drivers are hardware-facing packages the Operator installs (spec #39).
+drivers=(mesa pipewire pipewire-audio pipewire-alsa pipewire-pulse wireplumber
+  alsa-card-profiles alsa-utils rtkit)
+baseline=(cage chromium wlr-randr seatd brightnessctl ca-certificates curl unzip
+  noto-fonts noto-fonts-emoji)
+# The packages pacman was asked to install, one per line.
+installed_packages() {
+  local cmd rest arg
+  local -a args
+  while read -r cmd rest; do
+    [[ $cmd == pacman ]] || continue
+    read -ra args <<< "$rest"
+    for arg in "${args[@]}"; do [[ $arg == -* ]] || echo "$arg"; done
+  done < "$work/calls"
+}
+# assert_packages LIST-FILE WHAT: every baseline package and no Driver.
+assert_packages() {
+  local pkg
+  for pkg in "${baseline[@]}"; do grep -qxF "$pkg" "$1" || fail "$2: $pkg missing"; done
+  for pkg in "${drivers[@]}"; do
+    if grep -qxF "$pkg" "$1"; then fail "$2: Driver $pkg listed"; fi
+  done
+  [[ $(sort -u "$1" | wc -l) == "${#baseline[@]}" ]] || fail "$2: unexpected packages: $(sort -u "$1" | tr '\n' ' ')"
+}
+
+new_root dry-run
+snapshot
+run_install --dry-run
+[[ $status == 0 ]] || fail "--dry-run exited $status"
+assert_unchanged
+sed -n 's/^  \([^ ]*\)$/\1/p' "$work/output" > "$work/dry-run-packages"
+assert_packages "$work/dry-run-packages" '--dry-run package list'
+grep -qx "Total: ${#baseline[@]} packages" "$work/output" || fail '--dry-run total is wrong'
+for group in 'Kiosk runtime:' 'Utilities:' 'Fonts:'; do grep -qxF "$group" "$work/output" || fail "--dry-run lacks $group"; done
+if grep -qx 'Audio:' "$work/output"; then fail '--dry-run still prints an Audio group'; fi
+echo 'PASS --dry-run lists the baseline packages and no Driver, and changes nothing'
+
 # --- Fresh Install ---------------------------------------------------------
+# The fake root has no Driver (no mesa, no audio stack) installed.
 new_root fresh
 run_install
 [[ $status == 0 ]] || fail "fresh install exited $status"
+installed_packages > "$work/fresh-packages"
+assert_packages "$work/fresh-packages" 'Fresh Install pacman calls'
+echo 'PASS a Fresh Install with no Driver present installs the baseline and no Driver'
 assert_call_order 'groupadd --system kiosk' 'useradd --system --gid kiosk --home-dir /var/lib/kiosk --create-home --shell /usr/sbin/nologin kiosk'
 grep -q '^kiosk:' "$etc/passwd"
 echo 'PASS fresh install'

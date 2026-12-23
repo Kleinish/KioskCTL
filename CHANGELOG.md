@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Breaking:** the installer no longer installs Drivers. `mesa` and the audio stack (`pipewire`, `pipewire-audio`, `pipewire-alsa`, `pipewire-pulse`, `wireplumber`, `alsa-card-profiles`, `alsa-utils`, `rtkit`) left the runtime package list; install the GPU and audio packages for your hardware yourself. The installer still installs cage, chromium, wlr-randr, seatd, the utilities and the fonts, and a Fresh Install succeeds with no Driver present.
+- `install.sh --dry-run` now only prints the package list and exits 0. Before, it printed the list and then carried on with a full install (account, files, TLS, Agent start).
+
 - Installer reruns are repeatable. When the checksums of the installed binary, web assets, session script and units match the bundle, a rerun deploys nothing, makes no backup and restarts no service. Any difference is an Upgrade: the files are redeployed, `daemon-reload` runs, the Agent restarts, and the Browser restarts only if it is running.
 - The config is backed up before an Upgrade or migration only when it differs from the newest backup.
 - **Breaking:** the installer no longer replaces the TLS pair on every run. `/etc/kioskctl/tls/server.{crt,key}` are generated only when both are absent; an existing pair is kept. If only one of the two exists, the installer stops before any change with an error naming the missing file.
