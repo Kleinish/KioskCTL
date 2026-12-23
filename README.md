@@ -23,7 +23,7 @@ cd kioskctl-v0.6.0
 sudo ./install.sh
 ```
 
-The installer preserves `/etc/kioskctl/config.yaml`, creates timestamped backups, validates the migrated config, and restarts only the management agent. Open `http://KIOSK-IP:2324` and enter the token from `admin.auth.token`.
+The installer preserves `/etc/kioskctl/config.yaml` and an existing TLS pair, backs up the config only when it has changed since the last backup, and validates the config. A rerun with an unchanged bundle changes nothing and restarts nothing; a changed binary, web asset, session script or unit is an Upgrade that redeploys and restarts the Agent (and the Browser, if it is running). See [Rerunning and upgrading](docs/INSTALLATION.md#rerunning-and-upgrading). Open `http://KIOSK-IP:2324` and enter the token from `admin.auth.token`.
 
 ## Developer quick start
 
