@@ -107,7 +107,7 @@ feature.
 
 ### Activating the kiosk
 
-A Fresh Install (neither the `kiosk` nor the legacy `kioskctl` account exists)
+A Fresh Install (neither the `kiosk` account nor the Legacy Account exists)
 starts the Agent, but leaves kiosk mode off and the Browser unit not enabled
 or started, so you can configure the Kiosk first. The installer prints the
 command that turns it on:
@@ -127,6 +127,15 @@ Xwayland. Install `xorg-xwayland` (`sudo pacman -S xorg-xwayland`) when a
 Launcher App is an X11-only program, or to silence Cage's harmless
 missing-Xwayland error in the journal. If Xwayland is missing, the installer
 prints a warning and still finishes.
+
+### Kiosk session
+
+The Kiosk session runs only through the Browser unit,
+`kioskctl-browser.service`, as the `kiosk` account. Console autologin is not
+supported: the `kiosk` account's shell is `nologin`, so it cannot log in on a
+console, and the installer deploys no getty autologin drop-in. Use
+`kioskctl enable` and the Browser unit (see
+[Activating the kiosk](#activating-the-kiosk)) to start the Kiosk at boot.
 
 On systemd systems, the agent and browser services each create their own
 runtime directory at startup. Do not manually create `/run/user/<uid>` for the
