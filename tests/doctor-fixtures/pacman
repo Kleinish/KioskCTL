@@ -1,0 +1,19 @@
+#!/bin/sh
+# Recording pacman stub for tests/test_doctor_driver.rs. Each test links
+# <tmp>/bin/pacman here; the files it reads and writes live in <tmp>.
+# Checked in (not written by the tests) so no test execs a file that another
+# test thread may still hold open for writing (ETXTBSY).
+dir=$(dirname "$0")/..
+echo "$*" >> "$dir/pacman.log"
+[ -f "$dir/query-hangs" ] && exec sleep 60
+if [ -f "$dir/query-error" ]; then
+  cat "$dir/query-error" >&2
+  exit 1
+fi
+[ "$1" = -T ] || exit 2
+shift
+rc=0
+for p in "$@"; do
+  grep -qx "$p" "$dir/installed" || { echo "$p"; rc=127; }
+done
+exit $rc

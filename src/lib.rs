@@ -1,4 +1,5 @@
 pub mod config;
+pub mod doctor;
 pub mod hardware;
 pub mod plugin;
 pub mod state;
