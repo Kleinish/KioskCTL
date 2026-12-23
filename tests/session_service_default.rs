@@ -75,7 +75,7 @@ fn shipped_example_config_names_the_browser_unit() {
 }
 
 #[test]
-fn explicit_session_service_is_honored_and_not_rewritten() {
+fn explicit_session_service_is_preserved_in_effective_config_and_not_rewritten() {
     let dir = tempfile::tempdir().unwrap();
     for explicit in ["getty@tty1.service", "my-kiosk.service"] {
         let yaml = format!("version: 12\nsystem:\n  session_service: {explicit}\n  tty: tty1\n");
