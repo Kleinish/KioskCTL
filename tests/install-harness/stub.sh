@@ -93,6 +93,12 @@ record_systemctl() {
       if [[ -e /fixture/systemctl-stop-fails ]]; then echo "Failed to stop $*: Job failed" >&2; exit 1; fi
       [[ -e /fixture/systemctl-stop-leaves-active ]] && exit 0
       for unit do printf '%s inactive\n' "$unit" >> /systemd-state; done ;;
+    disable)  # disable --now also stops the units, like stop
+      [[ $1 == --now ]] || exit 0
+      shift
+      if [[ -e /fixture/systemctl-stop-fails ]]; then echo "Failed to stop $*: Job failed" >&2; exit 1; fi
+      [[ -e /fixture/systemctl-stop-leaves-active ]] && exit 0
+      for unit do printf '%s inactive\n' "$unit" >> /systemd-state; done ;;
     start|restart|enable)
       [[ $verb != enable || $1 == --now ]] || exit 0
       if [[ -e /fixture/systemctl-start-fails ]]; then echo "Job for $* failed." >&2; exit 1; fi
@@ -114,7 +120,9 @@ case $cmd in
   kioskctl)
     # Stands in for the binary under test: --version and check-config succeed,
     # print-config emits an optional fixture, enable writes the default marker.
+    # A /fixture/check-config-fails file makes check-config reject the config.
     case " $* " in
+      *' check-config '*) [[ ! -e /fixture/check-config-fails ]] || exit 1 ;;
       *' print-config '*)
         [[ ! -e /fixture/print-config-fails ]] || exit 1
         if [[ -f /fixture/print-config ]]; then printf '%s\n' "$(< /fixture/print-config)"; fi ;;

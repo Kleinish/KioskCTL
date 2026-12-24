@@ -41,7 +41,7 @@ cargo run -- --config examples/config.yaml serve
 - [Build on WSL](docs/BUILDING.md)
 - [Management API](docs/API-v0.6.md)
 - [Custom plugin guide](docs/PLUGINS.md)
-- [Migration and rollback](docs/MIGRATION-0.5-to-0.6.md)
+- [Uninstalling and rolling back an Upgrade](docs/INSTALLATION.md#uninstalling)
 - [Release notes](docs/RELEASE-0.6.0.md)
 - [Development checkpoints](CHECKPOINTS.md)
 

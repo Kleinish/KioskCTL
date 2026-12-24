@@ -1,8 +1,9 @@
-#!/bin/sh
-set -eu
-[ "$(id -u)" -eq 0 ] || { echo "Run as root" >&2; exit 1; }
-systemctl disable --now kioskctl-agent.service kioskctl-browser.service 2>/dev/null || true
-rm -f /etc/systemd/system/kioskctl-agent.service /etc/systemd/system/kioskctl-browser.service
-rm -f /usr/local/bin/kioskctl
-systemctl daemon-reload 2>/dev/null || true
-echo "Binary and services removed. Configuration and data were preserved in /etc/kioskctl and /var/lib/kioskctl."
+#!/bin/bash
+# Release-directory entry point. The uninstaller is scripts/uninstall.sh, which
+# also ships in the release supporting-files tarball.
+set -euo pipefail
+case "${BASH_SOURCE[0]}" in
+  */*) dir=${BASH_SOURCE[0]%/*} ;;
+  *) dir=. ;;
+esac
+exec bash "$dir/scripts/uninstall.sh" "$@"
