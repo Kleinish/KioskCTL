@@ -73,16 +73,20 @@ sudo pacman -S --needed intel-media-driver vulkan-intel sof-firmware linux-firmw
 #### AMD
 
 ```bash
-sudo pacman -S --needed vulkan-radeon libva-mesa-driver
+sudo pacman -S --needed vulkan-radeon
 ```
 
 | Package | When it is useful |
 |---|---|
 | `vulkan-radeon` | AMD GPUs. The Vulkan driver (RADV), for Chromium and programs that use Vulkan. |
-| `libva-mesa-driver` | AMD GPUs. VA-API hardware video decoding. Current Arch ships it inside `mesa`, so this name installs `mesa`, or does nothing if `mesa` is installed. |
 
-AMD GPUs also need the `amdgpu` firmware from `linux-firmware` (see
-[Intel](#intel)); it is usually installed with the kernel.
+VA-API hardware video decoding on AMD GPUs comes from `mesa`, already listed in
+[GPU and audio](#gpu-and-audio-every-kiosk); there is no separate AMD package
+for it.
+
+AMD GPUs also need the `linux-firmware-amdgpu` firmware. It is included in the
+`linux-firmware` metapackage (see [Intel](#intel)), which is usually installed
+with the kernel.
 
 #### What `kioskctl doctor` reports
 
