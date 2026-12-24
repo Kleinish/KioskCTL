@@ -1,6 +1,6 @@
 # Installation — Arch Linux
 
-Supported system is Linux x86_64/aarch64 with systemd. Rust 1.88+, a C compiler, and standard development headers are needed to build. The installer supports Arch Linux only (ADR 0001). It installs the runtime baseline listed below; PipeWire/PulseAudio tools (for volume control) and the GPU stack are yours to install.
+Supported system is Linux x86_64/aarch64 with systemd. Rust 1.88+, a C compiler, and standard development headers are needed to build. The installer supports Arch Linux only (ADR 0001); support for other distributions is future work. It installs the runtime baseline listed below. GPU and audio packages (**Drivers**) are yours to install; see [Recommended hardware packages](#recommended-hardware-packages).
 
 ```bash
 cargo test
@@ -20,13 +20,97 @@ and exits without changing anything.
 | Utilities | `brightnessctl`, `ca-certificates`, `curl`, `unzip` |
 | Fonts | `noto-fonts`, `noto-fonts-emoji` |
 
-The installer installs no **Drivers** (hardware-facing packages): not `mesa`,
-and not the audio stack (`pipewire`, `pipewire-audio`, `pipewire-alsa`,
-`pipewire-pulse`, `wireplumber`, `alsa-card-profiles`, `alsa-utils`, `rtkit`).
-Install the GPU and audio packages that suit your hardware yourself; a Fresh
-Install succeeds without them. `kioskctl doctor` warns about a missing GPU
-(`gpu-driver`) or audio (`audio-driver`) Driver and prints the `pacman -S`
-command that installs it; it never installs anything itself.
+The installer installs no **Drivers** (hardware-facing packages), only the
+baseline above. A Fresh Install succeeds on a machine with no Driver present;
+install the ones your hardware needs before or after it, as described in
+[Recommended hardware packages](#recommended-hardware-packages).
+
+### Recommended hardware packages
+
+Every package in this section is a **Driver**: you install it yourself with
+`pacman`, the installer never does. Without a GPU Driver, Chromium has no GPU
+acceleration; without an audio Driver, the Kiosk has no sound or volume
+control. With `audio.provider: auto`, KioskCTL controls the volume with `wpctl`,
+then `pactl`, then `amixer`, whichever it finds first. Packages that are
+already installed are left alone (`--needed`).
+
+KioskCTL does not detect the hardware or install these packages automatically;
+that may come in a future release. The installer and these commands are
+for Arch Linux only (ADR 0001); other distributions are future work.
+
+#### GPU and audio (every Kiosk)
+
+```bash
+sudo pacman -S --needed mesa
+sudo pacman -S --needed pipewire pipewire-audio pipewire-alsa pipewire-pulse wireplumber alsa-card-profiles alsa-utils rtkit
+```
+
+| Package | When it is useful |
+|---|---|
+| `mesa` | Any Kiosk with a GPU. OpenGL/EGL and VA-API for the open-source Intel, AMD and other GPU drivers, which Cage and Chromium use for hardware rendering. |
+| `pipewire` | Any Kiosk that plays sound. The audio server. |
+| `pipewire-audio` | With `pipewire`. Its audio support (ALSA devices, Bluetooth audio). |
+| `pipewire-alsa` | Sends programs that talk to ALSA directly through PipeWire. |
+| `pipewire-pulse` | PulseAudio replacement, so Chromium and PulseAudio clients such as `pactl` play through PipeWire. |
+| `wireplumber` | PipeWire's session manager. It picks and remembers the output device and provides `wpctl`, KioskCTL's first choice for volume control. |
+| `alsa-card-profiles` | Sound card profiles PipeWire uses to set up each card's outputs. |
+| `alsa-utils` | `alsamixer`, `amixer` and `speaker-test` for checking a sound card by hand. `amixer` is KioskCTL's last fallback for volume control. |
+| `rtkit` | Lets PipeWire run with real-time priority, which avoids crackling and drop-outs under load. |
+
+#### Intel
+
+```bash
+sudo pacman -S --needed intel-media-driver vulkan-intel sof-firmware linux-firmware
+```
+
+| Package | When it is useful |
+|---|---|
+| `intel-media-driver` | Intel GPUs from Broadwell (5th generation) on. VA-API hardware video decoding in Chromium. |
+| `vulkan-intel` | Intel GPUs. The Vulkan driver, for Chromium and programs that use Vulkan. |
+| `sof-firmware` | Many Intel laptops, mini PCs and tablets, whose audio uses Sound Open Firmware. Without it these devices often have no sound card at all. |
+| `linux-firmware` | Firmware for Intel (and AMD) GPUs, Wi-Fi and Bluetooth. Usually installed with the kernel when Arch is set up; install it if it is missing. |
+
+#### AMD
+
+```bash
+sudo pacman -S --needed vulkan-radeon
+```
+
+| Package | When it is useful |
+|---|---|
+| `vulkan-radeon` | AMD GPUs. The Vulkan driver (RADV), for Chromium and programs that use Vulkan. |
+
+VA-API hardware video decoding on AMD GPUs comes from `mesa`, already listed in
+[GPU and audio](#gpu-and-audio-every-kiosk); there is no separate AMD package
+for it.
+
+AMD GPUs also need the `linux-firmware-amdgpu` firmware. It is included in the
+`linux-firmware` metapackage (see [Intel](#intel)), which is usually installed
+with the kernel.
+
+#### What `kioskctl doctor` reports
+
+`kioskctl doctor` checks for a GPU Driver (`gpu-driver`) and an audio Driver
+(`audio-driver`). When one is missing it reports a warning whose `message` ends
+with the fix command, naming only the missing packages; the command is also
+in the check's `fix` field. For example:
+
+```text
+GPU Driver missing: mesa not installed. Fix: sudo pacman -S --needed mesa
+```
+
+The packages it checks are the ones in
+[GPU and audio](#gpu-and-audio-every-kiosk); it does not check the Intel or
+AMD packages. A provider such as `mesa-git` counts as installed. With no GPU
+render node (`/dev/dri/renderD*`), the GPU check says so instead of naming a
+package: look at the hardware, the kernel module and firmware. On a
+distribution other than Arch, or when the OS release or the package query
+cannot be read, the GPU check says to install a Mesa provider and the audio
+check a PipeWire provider, instead of printing a `pacman` command.
+
+Each missing Driver counts toward the `warnings` total in the summary, and
+doctor still exits 0. Doctor never installs anything: the only package command
+the Driver checks run is the read-only `pacman -T` query.
 
 To install a CI-built binary: `KIOSKCTL_BINARY=/path/to/kioskctl sudo -E ./install.sh`.
 In this mode the installer takes the companion files (`examples/`, `scripts/`,
