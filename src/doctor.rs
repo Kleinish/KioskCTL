@@ -154,6 +154,10 @@ async fn query_packages(
     }
 }
 
+fn warning(id: &str, message: String, fix: Value) -> Value {
+    json!({"id":id,"ok":false,"message":message,"fix":fix})
+}
+
 /// A Driver decision once the package query (if any) has answered: a pure
 /// function over the probe results.
 fn driver_decision(
@@ -162,8 +166,7 @@ fn driver_decision(
     packages: Option<&PackageQuery>,
 ) -> Value {
     let (id, name, generic) = (kind.id, kind.name, kind.generic);
-    let warn =
-        |message: String, fix: Value| json!({"id":id,"ok":false,"message":message,"fix":fix});
+    let warn = |message: String, fix: Value| warning(id, message, fix);
     let (Some(distro), Some(packages)) = (distro, packages) else {
         return warn(
             format!("{name} Driver not checked on this distribution: {generic}"),
@@ -199,7 +202,11 @@ fn gpu_driver_decision(
     packages: Option<&PackageQuery>,
 ) -> Value {
     if !render_node {
-        return json!({"id":GPU.id,"ok":false,"message":"no GPU render node (/dev/dri/renderD*): the kernel exposes no GPU on this Kiosk; check the hardware, the kernel module and firmware","fix":Value::Null});
+        return warning(
+            GPU.id,
+            "no GPU render node (/dev/dri/renderD*): the kernel exposes no GPU on this Kiosk; check the hardware, the kernel module and firmware".into(),
+            Value::Null,
+        );
     }
     driver_decision(&GPU, distro, packages)
 }

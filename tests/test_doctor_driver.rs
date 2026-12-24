@@ -226,8 +226,8 @@ async fn no_render_node_says_so_and_blames_no_package() {
         assert!(!message(gpu).contains(blamed), "names {blamed}: {gpu:#}");
     }
     assert!(gpu["fix"].is_null(), "{gpu:#}");
-    let calls = host.pacman_calls();
-    assert!(!calls.iter().any(|c| c.contains("mesa")), "{calls:?}");
+    // Only the audio query runs; nothing asks about mesa.
+    assert_eq!(host.pacman_calls(), vec![format!("-T {}", AUDIO.join(" "))]);
 }
 
 #[tokio::test]
@@ -497,10 +497,10 @@ fn doctor_in_sandbox(host: &Host) -> (std::process::ExitStatus, Value) {
     let p = host.dir.path();
     let os = p.join("os-release");
     if !os.exists() {
-        // "Unreadable": a file the sandboxed (unprivileged) user cannot read.
-        fs::write(&os, "ID=arch\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&os, fs::Permissions::from_mode(0o000)).unwrap();
+        // "Unreadable" whatever the privileges (CI may run as root, where a
+        // mode-000 file is still readable): not valid UTF-8, so reading it
+        // fails. It says Arch, so a read that succeeds fails the test.
+        fs::write(&os, b"ID=arch\n\xff\n").unwrap();
     }
     let out = std::process::Command::new("bwrap")
         .args(["--unshare-all", "--die-with-parent", "--ro-bind", "/", "/"])
