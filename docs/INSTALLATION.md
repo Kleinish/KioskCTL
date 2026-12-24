@@ -24,7 +24,9 @@ The installer installs no **Drivers** (hardware-facing packages): not `mesa`,
 and not the audio stack (`pipewire`, `pipewire-audio`, `pipewire-alsa`,
 `pipewire-pulse`, `wireplumber`, `alsa-card-profiles`, `alsa-utils`, `rtkit`).
 Install the GPU and audio packages that suit your hardware yourself; a Fresh
-Install succeeds without them.
+Install succeeds without them. `kioskctl doctor` warns about a missing GPU
+(`gpu-driver`) or audio (`audio-driver`) Driver and prints the `pacman -S`
+command that installs it; it never installs anything itself.
 
 To install a CI-built binary: `KIOSKCTL_BINARY=/path/to/kioskctl sudo -E ./install.sh`.
 In this mode the installer takes the companion files (`examples/`, `scripts/`,
