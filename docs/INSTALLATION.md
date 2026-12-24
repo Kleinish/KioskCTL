@@ -271,8 +271,9 @@ installer deploys no getty autologin drop-in. Use
 KioskCTL 0.3–0.5 installed a console autologin drop-in,
 `/etc/systemd/system/getty@tty1.service.d/kioskctl-autologin.conf`. Every
 installer run that gets past its checks (a migration, an Upgrade, a Fresh
-Install or an unchanged rerun; not `--dry-run`) removes it before `systemctl daemon-reload`, but **only** when it is
-byte-for-byte the file that release shipped. The installer prints
+Install or an unchanged rerun; not `--dry-run`) removes it before
+`systemctl daemon-reload`, but **only** when it is byte-for-byte the file that
+release shipped. The installer prints
 `Removed the obsolete tty1 autologin drop-in …`, and later runs have nothing to
 remove and do not reload systemd for it. It changes nothing else in that
 directory:
@@ -281,10 +282,14 @@ directory:
   final newline), or one that is a symlink, is kept, with a `Warning: kept …`
   line. Remove it yourself if you do not need it, then run
   `sudo systemctl daemon-reload`.
-- Every other `.conf` file there is kept and listed (`Kept …: not installed by
-  KioskCTL`), because it still changes `getty@tty1.service`.
+- Every other `.conf` file there is kept and listed on each run (`Kept …: not
+  installed by KioskCTL`), because it still changes `getty@tty1.service`.
+  Hidden files are not listed; systemd ignores them.
 - Temporary `.kioskctl-autologin-*` files left by the 0.3–0.5 installer are
-  not touched. systemd does not read them.
+  not touched.
+- If the drop-in matches but cannot be removed (for example, a read-only
+  `/etc`), the installer prints a warning and finishes the install; remove the
+  file by hand.
 
 The installer does not restart `getty@tty1.service`; the tty1 console uses the
 normal login prompt from its next start (at the latest, the next boot).

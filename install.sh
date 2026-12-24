@@ -350,23 +350,28 @@ fi
 # Any other content, a symlink, other .conf files and the installer's old
 # .kioskctl-autologin-* temporary files are left alone.
 GETTY_DROPIN_DIR="/etc/systemd/system/getty@tty1.service.d"
-LEGACY_AUTOLOGIN="$GETTY_DROPIN_DIR/kioskctl-autologin.conf"
-LEGACY_AUTOLOGIN_SHA256=a3828e6d5ffba0820e6492a5c7eb6673b3a5214c7cf0f10780263b5385c58c74
+OBSOLETE_AUTOLOGIN="$GETTY_DROPIN_DIR/kioskctl-autologin.conf"
+OBSOLETE_AUTOLOGIN_SHA256=a3828e6d5ffba0820e6492a5c7eb6673b3a5214c7cf0f10780263b5385c58c74
 AUTOLOGIN_REMOVED=false
-remove_legacy_autologin() {
-  local sum conf
-  if [ -f "$LEGACY_AUTOLOGIN" ] && [ ! -L "$LEGACY_AUTOLOGIN" ]; then
-    sum=$(sha256sum < "$LEGACY_AUTOLOGIN")
-    if [ "${sum%% *}" = "$LEGACY_AUTOLOGIN_SHA256" ]; then
-      rm -f -- "$LEGACY_AUTOLOGIN"
+remove_obsolete_autologin() {
+  local sum conf failed=false
+  # A failed read or removal is reported and does not stop the install: the
+  # drop-in only affects the tty1 console, not the Kiosk.
+  if [ -f "$OBSOLETE_AUTOLOGIN" ] && [ ! -L "$OBSOLETE_AUTOLOGIN" ] \
+     && sum=$(sha256sum < "$OBSOLETE_AUTOLOGIN" 2>/dev/null) \
+     && [ "${sum%% *}" = "$OBSOLETE_AUTOLOGIN_SHA256" ]; then
+    if rm -f -- "$OBSOLETE_AUTOLOGIN"; then
       AUTOLOGIN_REMOVED=true
-      echo "Removed the obsolete tty1 autologin drop-in $LEGACY_AUTOLOGIN (installed by KioskCTL 0.3–0.5)."
+      echo "Removed the obsolete tty1 autologin drop-in $OBSOLETE_AUTOLOGIN (installed by KioskCTL 0.3–0.5)."
+    else
+      echo "Warning: could not remove the obsolete tty1 autologin drop-in $OBSOLETE_AUTOLOGIN. Remove it by hand, then run 'sudo systemctl daemon-reload'." >&2
+      failed=true
     fi
   fi
   for conf in "$GETTY_DROPIN_DIR"/*.conf; do
     [ -e "$conf" ] || [ -L "$conf" ] || continue
-    if [ "$conf" = "$LEGACY_AUTOLOGIN" ]; then
-      echo "Warning: kept $conf: it is not the drop-in KioskCTL 0.3–0.5 installed (its content differs, or it is not a regular file). Console autologin is not supported; if you do not need it, remove it and run 'sudo systemctl daemon-reload'." >&2
+    if [ "$conf" = "$OBSOLETE_AUTOLOGIN" ]; then
+      $failed || echo "Warning: kept $conf: it is not the drop-in KioskCTL 0.3–0.5 installed (its content differs, it is not a regular file, or it could not be read). Console autologin is not supported; if you do not need it, remove it and run 'sudo systemctl daemon-reload'." >&2
     else
       echo "Kept $conf: not installed by KioskCTL; it still changes getty@tty1.service."
     fi
@@ -536,7 +541,7 @@ backup_config() {
 
 if $UNCHANGED; then
   echo "Unchanged rerun: the installed binary, web assets, session script and units match this bundle. Nothing was deployed or backed up, and no service needs a restart."
-  remove_legacy_autologin
+  remove_obsolete_autologin
   if $AUTOLOGIN_REMOVED; then
     service_step "reloading systemd units" systemctl daemon-reload
   fi
@@ -577,7 +582,7 @@ else
 
   # --- Systemd units ---
   install -m 0644 "$SOURCE_DIR/systemd/kioskctl-agent.service" "$SOURCE_DIR/systemd/kioskctl-browser.service" /etc/systemd/system/
-  remove_legacy_autologin
+  remove_obsolete_autologin
   trap - ERR
   service_step "reloading systemd units" systemctl daemon-reload
 

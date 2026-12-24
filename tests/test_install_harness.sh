@@ -763,6 +763,30 @@ assert_only_dropin_removed 'Upgrade'
 assert_call_order "rm -f -- $dropin" 'systemctl daemon-reload' 'systemctl restart kioskctl-agent.service'
 echo 'PASS an Upgrade removes the historical drop-in before daemon-reload'
 
+# Fresh Install (no account at all) with the drop-in left behind.
+new_root autologin-fresh
+seed_dropin
+run_install
+[[ $status == 0 ]] || fail "Fresh Install with the historical drop-in exited $status"
+assert_only_dropin_removed 'Fresh Install'
+assert_call_order "rm -f -- $dropin" 'systemctl daemon-reload' 'systemctl enable --now kioskctl-agent.service'
+echo 'PASS a Fresh Install removes the historical drop-in before daemon-reload'
+
+# A drop-in that cannot be removed is reported and does not stop a migration.
+legacy_root autologin-readonly
+mkdir -p "$root$dropin_dir"
+cp "$historical_dropin" "$root$dropin"
+bwrap_binds=(--ro-bind "$root$dropin_dir" "$dropin_dir")
+run_install
+[[ $status == 0 ]] || fail "migration with a read-only drop-in exited $status"
+cmp -s "$historical_dropin" "$root$dropin" || fail 'read-only drop-in changed'
+grep -qF "Warning: could not remove the obsolete tty1 autologin drop-in $dropin" "$work/output" \
+  || fail 'failed removal not reported'
+if grep -q 'Removed the obsolete\|during the migration' "$work/output"; then fail 'failed removal reported as done or as a migration failure'; fi
+grep -q '^kiosk:x:716:825:' "$etc/passwd" || fail 'migration not completed'
+assert_call_order "rm -f -- $dropin" 'systemctl daemon-reload' 'systemctl enable --now kioskctl-agent.service'
+echo 'PASS a drop-in that cannot be removed is reported and the migration finishes'
+
 # Absent: no drop-in in an existing drop-in directory.
 installed_root autologin-absent
 mkdir -p "$root$dropin_dir"
