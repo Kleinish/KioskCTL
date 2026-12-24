@@ -30,9 +30,12 @@ install the ones your hardware needs before or after it, as described in
 Every package in this section is a **Driver**: you install it yourself with
 `pacman`, the installer never does. Without a GPU Driver, Chromium has no GPU
 acceleration; without an audio Driver, the Kiosk has no sound or volume
-control. Packages that are already installed are left alone (`--needed`).
-Detecting the hardware and installing these automatically is not part of this
-release; it may come in a future release. The installer and these commands are
+control. With `audio.provider: auto`, KioskCTL controls the volume with `wpctl`,
+then `pactl`, then `amixer`, whichever it finds first. Packages that are
+already installed are left alone (`--needed`).
+
+KioskCTL does not detect the hardware or install these packages automatically;
+that may come in a future release. The installer and these commands are
 for Arch Linux only (ADR 0001); other distributions are future work.
 
 #### GPU and audio (every Kiosk)
@@ -49,9 +52,9 @@ sudo pacman -S --needed pipewire pipewire-audio pipewire-alsa pipewire-pulse wir
 | `pipewire-audio` | With `pipewire`. Its audio support (ALSA devices, Bluetooth audio). |
 | `pipewire-alsa` | Sends programs that talk to ALSA directly through PipeWire. |
 | `pipewire-pulse` | PulseAudio replacement, so Chromium and PulseAudio clients such as `pactl` play through PipeWire. |
-| `wireplumber` | PipeWire's session manager. It picks and remembers the output device and provides `wpctl`, which KioskCTL uses for volume when present. |
+| `wireplumber` | PipeWire's session manager. It picks and remembers the output device and provides `wpctl`, KioskCTL's first choice for volume control. |
 | `alsa-card-profiles` | Sound card profiles PipeWire uses to set up each card's outputs. |
-| `alsa-utils` | `alsamixer`, `amixer` and `speaker-test` for checking a sound card by hand; KioskCTL falls back to `amixer` for volume. |
+| `alsa-utils` | `alsamixer`, `amixer` and `speaker-test` for checking a sound card by hand. `amixer` is KioskCTL's last fallback for volume control. |
 | `rtkit` | Lets PipeWire run with real-time priority, which avoids crackling and drop-outs under load. |
 
 #### Intel
@@ -63,9 +66,9 @@ sudo pacman -S --needed intel-media-driver vulkan-intel sof-firmware linux-firmw
 | Package | When it is useful |
 |---|---|
 | `intel-media-driver` | Intel GPUs from Broadwell (5th generation) on. VA-API hardware video decoding in Chromium. |
-| `vulkan-intel` | Intel GPUs. The Vulkan driver, for Chromium and apps that use Vulkan. |
+| `vulkan-intel` | Intel GPUs. The Vulkan driver, for Chromium and programs that use Vulkan. |
 | `sof-firmware` | Many Intel laptops, mini PCs and tablets, whose audio uses Sound Open Firmware. Without it these devices often have no sound card at all. |
-| `linux-firmware` | Firmware for Intel GPUs, Wi-Fi and Bluetooth. Usually installed with the kernel when Arch is set up; install it if it is missing. |
+| `linux-firmware` | Firmware for Intel (and AMD) GPUs, Wi-Fi and Bluetooth. Usually installed with the kernel when Arch is set up; install it if it is missing. |
 
 #### AMD
 
@@ -75,14 +78,18 @@ sudo pacman -S --needed vulkan-radeon libva-mesa-driver
 
 | Package | When it is useful |
 |---|---|
-| `vulkan-radeon` | AMD GPUs. The Vulkan driver (RADV), for Chromium and apps that use Vulkan. |
+| `vulkan-radeon` | AMD GPUs. The Vulkan driver (RADV), for Chromium and programs that use Vulkan. |
 | `libva-mesa-driver` | AMD GPUs. VA-API hardware video decoding. Current Arch ships it inside `mesa`, so this name installs `mesa`, or does nothing if `mesa` is installed. |
+
+AMD GPUs also need the `amdgpu` firmware from `linux-firmware` (see
+[Intel](#intel)); it is usually installed with the kernel.
 
 #### What `kioskctl doctor` reports
 
 `kioskctl doctor` checks for a GPU Driver (`gpu-driver`) and an audio Driver
-(`audio-driver`). When one is missing it reports a warning and prints the fix
-command, naming only the missing packages, for example:
+(`audio-driver`). When one is missing it reports a warning whose `message` ends
+with the fix command, naming only the missing packages; the command is also
+in the check's `fix` field. For example:
 
 ```text
 GPU Driver missing: mesa not installed. Fix: sudo pacman -S --needed mesa
@@ -94,8 +101,8 @@ AMD packages. A provider such as `mesa-git` counts as installed. With no GPU
 render node (`/dev/dri/renderD*`), the GPU check says so instead of naming a
 package: look at the hardware, the kernel module and firmware. On a
 distribution other than Arch, or when the OS release or the package query
-cannot be read, the checks say to install a Mesa and a PipeWire provider
-instead of printing a `pacman` command.
+cannot be read, the GPU check says to install a Mesa provider and the audio
+check a PipeWire provider, instead of printing a `pacman` command.
 
 Each missing Driver counts toward the `warnings` total in the summary, and
 doctor still exits 0. Doctor never installs anything: the only package command
