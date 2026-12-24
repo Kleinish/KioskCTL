@@ -130,8 +130,8 @@ sudo ./uninstall.sh            # or: sudo scripts/uninstall.sh
 ```
 
 It stops and disables `kioskctl-agent.service` and `kioskctl-browser.service`,
-checks that both are inactive, removes the files the installer deployed and runs
-`systemctl daemon-reload`:
+checks that both are inactive, then removes **only** these seven files that the
+installer deployed, and runs `systemctl daemon-reload`:
 
 - `/usr/local/bin/kioskctl`
 - `/opt/kioskctl/web/{index.html,app.js,style.css}` and
@@ -145,8 +145,10 @@ It keeps `/etc/kioskctl` (config, TLS pair and config backups),
 `/var/lib/kioskctl` (Browser profile, screensaver images, plugin data), the
 Kiosk Account (`kiosk`) and its home `/var/lib/kiosk`, rollback snapshots in
 `/opt/kioskctl.replaced-<timestamp>` (named in its output), and the installed
-packages. No other unit or file is touched. Running `install.sh` again later reuses the kept
-config and TLS pair. To remove the rest by hand:
+packages (it never calls `pacman`). No other unit or file is touched, including
+units and tools of your own that share the `kioskctl-` prefix. Running
+`install.sh` again later reuses the kept config and TLS pair. To remove the rest
+by hand:
 
 ```bash
 sudo rm -r /etc/kioskctl /var/lib/kioskctl /var/lib/kiosk

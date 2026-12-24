@@ -187,6 +187,24 @@ assert_only_deployment_removed() {
 
 # --- Uninstall ---------------------------------------------------------------
 install_fixture uninstall --activate
+# Installed packages: a pacman database entry for every package install.sh asked for.
+mapfile -t packages < <(sed -n 's/^pacman //p' "$work/calls" | tr ' ' '\n' | grep -v '^-' | sort -u)
+((${#packages[@]})) || fail 'fixture install asked pacman for no packages'
+for pkg in "${packages[@]}"; do
+  mkdir -p "$root/var/lib/pacman/local/$pkg-1.0-1"
+  printf '%%NAME%%\n%s\n' "$pkg" > "$root/var/lib/pacman/local/$pkg-1.0-1/desc"
+done
+# An Upgrade makes the installer back up the config, as on a real Kiosk.
+source_dir=$bundle_b
+run /bin/bash /src/install.sh
+expect_status 0 'upgrade before uninstall'
+reset_knobs
+config_backups=("$root"/etc/kioskctl/config.yaml.backup-*)
+[[ -f ${config_backups[0]} ]] || fail 'fixture has no config backup'
+# The Kiosk Account's home, created by useradd, with per-user settings in it.
+[[ -d $root/var/lib/kiosk && $(owner_of /var/lib/kiosk) == kiosk:kiosk ]] || fail 'fixture has no kiosk home'
+mkdir -p "$root/var/lib/kiosk/.local/state/wireplumber"
+printf 'default.audio.sink=hdmi\n' > "$root/var/lib/kiosk/.local/state/wireplumber/default-nodes"
 [[ $(unit_state kioskctl-browser.service) == active ]] || fail 'fixture Browser not active'
 snapshot
 uninstall
@@ -203,6 +221,27 @@ done
 grep -q '^kiosk:' "$root/etc/passwd" || fail 'kiosk account removed'
 expect_output 'Kept /etc/kioskctl'
 echo 'PASS uninstall keeps the config, TLS pair, data and the kiosk account, and says so'
+
+for backup in "${config_backups[@]}"; do
+  cmp -s "$work/before${backup#"$root"}" "$backup" || fail "config backup ${backup#"$root"} removed or changed"
+done
+echo 'PASS uninstall keeps the config backups in /etc/kioskctl/config.yaml.backup-*'
+
+[[ -d $root/var/lib/kiosk && $(stat -c %a "$root/var/lib/kiosk") == 700 ]] || fail '/var/lib/kiosk removed or its mode changed'
+[[ $(owner_of /var/lib/kiosk) == kiosk:kiosk ]] || fail '/var/lib/kiosk no longer owned by kiosk'
+[[ $(< "$root/var/lib/kiosk/.local/state/wireplumber/default-nodes") == default.audio.sink=hdmi ]] \
+  || fail 'settings in the kiosk home removed or changed'
+grep -q '^kiosk:x:803:804::/var/lib/kiosk:' "$root/etc/passwd" || fail 'kiosk account home changed'
+expect_output 'its home /var/lib/kiosk'
+echo 'PASS uninstall keeps the Kiosk Account home /var/lib/kiosk with its settings'
+
+for pkg in "${packages[@]}"; do
+  [[ -f $root/var/lib/pacman/local/$pkg-1.0-1/desc ]] || fail "package $pkg removed"
+done
+# Any other package manager is not on PATH, so the UNSTUBBED guard in run() catches it.
+refute_call '^pacman'
+expect_output 'installed packages'
+echo "PASS uninstall keeps the ${#packages[@]} installed packages and makes no package-manager call"
 
 assert_call_order 'systemctl disable --now kioskctl-agent.service kioskctl-browser.service' \
   'systemctl is-active kioskctl-agent.service' 'systemctl is-active kioskctl-browser.service' \

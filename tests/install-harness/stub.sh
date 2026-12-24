@@ -112,7 +112,13 @@ record_systemctl() {
 case $cmd in
   id|getent) exec "/helpers/$cmd" "$@" ;;
   groupadd) printf 'kiosk:x:804:\n' >> /etc/group ;;
-  useradd) printf 'kiosk:x:803:804::/var/lib/kiosk:/usr/sbin/nologin\n' >> /etc/passwd ;;
+  useradd)
+    printf 'kiosk:x:803:804::/var/lib/kiosk:/usr/sbin/nologin\n' >> /etc/passwd
+    # --create-home makes the home 0700 and owned by the new account, like useradd.
+    if [[ " $* " == *' --create-home '* ]]; then
+      /helpers/install -d -m 0700 /var/lib/kiosk
+      printf 'kiosk:kiosk - /var/lib/kiosk\n' >> /owners
+    fi ;;
   groupmod) [[ $# == 3 && $1 == -n ]] && sed -i "s/^$3:/$2:/" /etc/group ;;
   usermod) record_usermod "$@" ;;
   install) record_install "$@" ;;
