@@ -68,7 +68,10 @@ the installed files:
   the Browser profile and screensaver directories are in place. The installer
   deploys nothing, makes no config backup, leaves the account, TLS material and
   data alone, and restarts no service. It prints `Unchanged rerun: …`. With
-  `--activate` it still turns on kiosk mode and starts the Browser.
+  `--activate` it still turns on kiosk mode and starts the Browser. The one
+  exception is the obsolete tty1 autologin drop-in: if it is still installed,
+  the rerun removes it and runs `systemctl daemon-reload` (see
+  [Session](#session)).
 - **Upgrade:** any checksum differs. A missing config, TLS pair, profile or
   screensaver directory is handled the same way. The installer redeploys the files and units, runs
   `systemctl daemon-reload`, restarts the Agent, and restarts the Browser only
@@ -107,8 +110,11 @@ installer renames it in place, in this order, and prints each step:
    home `/var/lib/kioskctl` is also the data directory, so the rest of it is
    **not** moved: the Browser profile, screensaver images and plugin data stay
    where the config points. Moved entries keep their owner.
-4. Deploys the new files and units, runs `systemctl daemon-reload`, and starts
-   the Agent, plus the Browser if it was running before.
+4. Deploys the new files and units, removes the obsolete tty1 autologin
+   drop-in if it is the unchanged file from 0.3–0.5 (see [Session](#session)),
+   runs `systemctl daemon-reload`, and starts the Agent, plus the Browser if it
+   was running before. That drop-in would otherwise make `getty@tty1` try to
+   log in the `kioskctl` account, which no longer exists after the rename.
 
 Before it stops anything, the installer checks that the rename can work: the
 `kioskctl` account's primary group must be the `kioskctl` group, no `kiosk`
@@ -261,6 +267,27 @@ Account's shell is `nologin`, so it cannot log in on a console, and the
 installer deploys no getty autologin drop-in. Use
 `kioskctl enable` and the Browser unit (see
 [Activating the kiosk](#activating-the-kiosk)) to start the Kiosk at boot.
+
+KioskCTL 0.3–0.5 installed a console autologin drop-in,
+`/etc/systemd/system/getty@tty1.service.d/kioskctl-autologin.conf`. Every
+installer run that gets past its checks (a migration, an Upgrade, a Fresh
+Install or an unchanged rerun; not `--dry-run`) removes it before `systemctl daemon-reload`, but **only** when it is
+byte-for-byte the file that release shipped. The installer prints
+`Removed the obsolete tty1 autologin drop-in …`, and later runs have nothing to
+remove and do not reload systemd for it. It changes nothing else in that
+directory:
+
+- A `kioskctl-autologin.conf` you have edited (any byte differs, including the
+  final newline), or one that is a symlink, is kept, with a `Warning: kept …`
+  line. Remove it yourself if you do not need it, then run
+  `sudo systemctl daemon-reload`.
+- Every other `.conf` file there is kept and listed (`Kept …: not installed by
+  KioskCTL`), because it still changes `getty@tty1.service`.
+- Temporary `.kioskctl-autologin-*` files left by the 0.3–0.5 installer are
+  not touched. systemd does not read them.
+
+The installer does not restart `getty@tty1.service`; the tty1 console uses the
+normal login prompt from its next start (at the latest, the next boot).
 
 On systemd systems, the agent and browser services each create their own
 runtime directory at startup. Do not manually create `/run/user/<uid>` for the
