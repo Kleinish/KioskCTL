@@ -13,8 +13,8 @@ for dir in /lib /lib64 /usr/lib /usr/lib64; do
   [[ ! -d $dir ]] || mounts+=(--ro-bind "$dir" "$dir")
 done
 for cmd in bash cp date mv sed sha256sum; do mounts+=(--ro-bind "$(type -P "$cmd")" "/bin/$cmd"); done
-for cmd in id getent install; do mounts+=(--ro-bind "$(type -P "$cmd")" "/helpers/$cmd"); done
-for cmd in id getent install groupadd useradd groupmod usermod systemctl loginctl openssl chown pacman; do
+for cmd in id getent install rm; do mounts+=(--ro-bind "$(type -P "$cmd")" "/helpers/$cmd"); done
+for cmd in id getent install rm groupadd useradd groupmod usermod systemctl loginctl openssl chown pacman; do
   mounts+=(--ro-bind "$PWD/tests/install-harness/stub.sh" "/bin/$cmd")
 done
 # Some installer probes deliberately swallow command failures. Keep an independent
@@ -674,3 +674,156 @@ grep -q '^Unchanged rerun' "$work/output" || fail 'unchanged rerun with --activa
 assert_call_order 'kioskctl --config /etc/kioskctl/config.yaml enable' 'systemctl enable --now kioskctl-browser.service'
 refute_call '^(install|cp|chown|openssl) |^systemctl (daemon-reload|restart|try-restart) |kioskctl-agent'
 echo 'PASS an unchanged rerun with --activate only turns on kiosk mode and the Browser'
+
+# --- Obsolete tty1 autologin drop-in (#52) -----------------------------------
+# KioskCTL 0.3–0.5 installed this drop-in. The fixture is the shipped template
+# byte for byte, final newline included (systemd/getty@tty1.service.d/
+# kioskctl-autologin.conf, git blob 5f171e4, deleted in ac81ad5).
+dropin_dir=/etc/systemd/system/getty@tty1.service.d
+dropin=$dropin_dir/kioskctl-autologin.conf
+historical_dropin=$work/historical-autologin.conf
+printf '[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin kioskctl --noclear %%I $TERM\nType=idle\n' \
+  > "$historical_dropin"
+[[ $(sha256sum < "$historical_dropin") == 'a3828e6d5ffba0820e6492a5c7eb6673b3a5214c7cf0f10780263b5385c58c74  -' ]] \
+  || fail 'fixture is not the historical drop-in'
+dropin_re=${dropin//./\\.}
+# seed_dropin: the historical drop-in, an operator override next to it, and the
+# temporary files the 0.3–0.5 Python installer could leave behind (one of them
+# with the exact historical content). Copies go to $work/dropin-before.
+seed_dropin() {
+  mkdir -p "$root$dropin_dir"
+  cp "$historical_dropin" "$root$dropin"
+  printf '[Service]\nTTYVTDisallocate=no\n' > "$root$dropin_dir/operator.conf"
+  cp "$historical_dropin" "$root$dropin_dir/.kioskctl-autologin-k3x9q1"
+  printf '[Service]\nExec' > "$root$dropin_dir/.kioskctl-autologin-partial"
+  rm -rf "$work/dropin-before" && cp -a "$root$dropin_dir" "$work/dropin-before"
+}
+# The removed drop-in is gone and everything else in the directory is untouched.
+assert_only_dropin_removed() {
+  [[ ! -e $root$dropin && ! -L $root$dropin ]] || fail "$1: historical drop-in not removed"
+  rm "$work/dropin-before/kioskctl-autologin.conf"
+  diff -r "$work/dropin-before" "$root$dropin_dir" || fail "$1: other files in $dropin_dir changed"
+  grep -qF "Removed the obsolete tty1 autologin drop-in $dropin" "$work/output" || fail "$1: removal not reported"
+  grep -qF "Kept $dropin_dir/operator.conf:" "$work/output" || fail "$1: operator.conf not reported"
+  if grep -F '.kioskctl-autologin-' "$work/output"; then fail "$1: leftover temporary files reported"; fi
+  [[ $(grep -c '^rm ' "$work/calls") == 1 ]] || fail "$1: expected one rm call: $(grep '^rm ' "$work/calls")"
+  grep -qxF "rm -f -- $dropin" "$work/calls" || fail "$1: rm call is not for the drop-in alone"
+}
+
+# Migration: removed after the rename, before daemon-reload.
+legacy_root autologin-migration
+seed_dropin
+run_install
+[[ $status == 0 ]] || fail "migration with the historical drop-in exited $status"
+assert_only_dropin_removed 'migration'
+assert_call_order 'groupmod -n kiosk kioskctl' "rm -f -- $dropin" 'systemctl daemon-reload' \
+  'systemctl enable --now kioskctl-agent.service'
+echo 'PASS migration removes the historical tty1 drop-in before daemon-reload and keeps other files'
+
+# Repeat run: nothing else is removed and nothing is reloaded for the cleanup.
+snapshot_rerun
+run_install
+[[ $status == 0 ]] || fail "rerun after the drop-in cleanup exited $status"
+assert_as_snapshot "$readonly_calls|^pacman " 'rerun after the drop-in cleanup'
+grep -qF "Kept $dropin_dir/operator.conf:" "$work/output" || fail 'rerun: operator.conf not reported'
+if grep -q 'Removed the obsolete' "$work/output"; then fail 'rerun reported another removal'; fi
+echo 'PASS a repeat run after the cleanup removes nothing and does not reload systemd'
+
+# Already renamed: a Kiosk migrated by an installer without this cleanup. The
+# rerun is otherwise unchanged; it removes the drop-in and reloads systemd once.
+legacy_root autologin-renamed
+run_install
+[[ $status == 0 ]] || fail "migration without a drop-in exited $status"
+grep -q '^kiosk:x:716:825:' "$etc/passwd" || fail 'account not renamed'
+seed_dropin
+snapshot_rerun
+run_install
+[[ $status == 0 ]] || fail "rerun with an already-renamed account exited $status"
+assert_only_dropin_removed 'already renamed'
+assert_call_order "rm -f -- $dropin" 'systemctl daemon-reload'
+rm "$work/before$dropin"
+assert_as_snapshot "$readonly_calls|^pacman |^rm -f -- $dropin_re\$|^systemctl daemon-reload\$" 'already renamed'
+[[ $(grep -c '^systemctl daemon-reload$' "$work/calls") == 1 ]] || fail 'already renamed: expected one daemon-reload'
+echo 'PASS an already-renamed Kiosk Account still gets the exact drop-in removed, with one daemon-reload and no restart'
+
+snapshot_rerun
+run_install
+[[ $status == 0 ]] || fail "repeat run with an already-renamed account exited $status"
+assert_as_snapshot "$readonly_calls|^pacman " 'repeat run, already renamed'
+echo 'PASS a repeat run on the already-renamed Kiosk removes nothing and does not reload systemd'
+
+# Upgrade of a Kiosk that already has the Kiosk Account: removed before the
+# reload, then the usual Upgrade restarts.
+installed_root autologin-upgrade
+seed_dropin
+changed_bundle autologin-upgrade web/app.js
+run_install
+[[ $status == 0 ]] || fail "Upgrade with the historical drop-in exited $status"
+assert_only_dropin_removed 'Upgrade'
+assert_call_order "rm -f -- $dropin" 'systemctl daemon-reload' 'systemctl restart kioskctl-agent.service'
+echo 'PASS an Upgrade removes the historical drop-in before daemon-reload'
+
+# Fresh Install (no account at all) with the drop-in left behind.
+new_root autologin-fresh
+seed_dropin
+run_install
+[[ $status == 0 ]] || fail "Fresh Install with the historical drop-in exited $status"
+assert_only_dropin_removed 'Fresh Install'
+assert_call_order "rm -f -- $dropin" 'systemctl daemon-reload' 'systemctl enable --now kioskctl-agent.service'
+echo 'PASS a Fresh Install removes the historical drop-in before daemon-reload'
+
+# A drop-in that cannot be removed is reported and does not stop a migration.
+legacy_root autologin-readonly
+mkdir -p "$root$dropin_dir"
+cp "$historical_dropin" "$root$dropin"
+bwrap_binds=(--ro-bind "$root$dropin_dir" "$dropin_dir")
+run_install
+[[ $status == 0 ]] || fail "migration with a read-only drop-in exited $status"
+cmp -s "$historical_dropin" "$root$dropin" || fail 'read-only drop-in changed'
+grep -qF "Warning: could not remove the obsolete tty1 autologin drop-in $dropin" "$work/output" \
+  || fail 'failed removal not reported'
+if grep -q 'Removed the obsolete\|during the migration' "$work/output"; then fail 'failed removal reported as done or as a migration failure'; fi
+grep -q '^kiosk:x:716:825:' "$etc/passwd" || fail 'migration not completed'
+assert_call_order "rm -f -- $dropin" 'systemctl daemon-reload' 'systemctl enable --now kioskctl-agent.service'
+echo 'PASS a drop-in that cannot be removed is reported and the migration finishes'
+
+# Absent: no drop-in in an existing drop-in directory.
+installed_root autologin-absent
+mkdir -p "$root$dropin_dir"
+snapshot_rerun
+run_install
+[[ $status == 0 ]] || fail "rerun with no drop-in exited $status"
+assert_as_snapshot "$readonly_calls|^pacman " 'no drop-in'
+if grep -qi 'autologin\|getty' "$work/output"; then fail 'absent drop-in reported'; fi
+echo 'PASS an absent drop-in is a no-op'
+
+# Modified: anything but the exact historical bytes, or not a regular file, is
+# kept and reported, both on an unchanged rerun and during a migration.
+printf '%s' "$(< "$historical_dropin")" > "$work/dropin-no-newline"
+{ cat "$historical_dropin"; echo; } > "$work/dropin-extra-newline"
+sed 's/--autologin kioskctl/--autologin kiosk/' "$historical_dropin" > "$work/dropin-edited"
+for variant in no-newline extra-newline edited linked-file; do
+  installed_root "autologin-modified-$variant"
+  mkdir -p "$root$dropin_dir"
+  if [[ $variant == linked-file ]]; then
+    cp "$historical_dropin" "$root/etc/kioskctl/autologin-copy.conf"
+    ln -s ../../../kioskctl/autologin-copy.conf "$root$dropin"  # relative, so the snapshot diff resolves it too
+  else
+    cp "$work/dropin-$variant" "$root$dropin"
+  fi
+  snapshot_rerun
+  run_install
+  [[ $status == 0 ]] || fail "rerun with a $variant drop-in exited $status"
+  assert_as_snapshot "$readonly_calls|^pacman " "$variant drop-in"
+  grep -qF "Warning: kept $dropin:" "$work/output" || fail "$variant drop-in not reported"
+  if grep -q 'Removed the obsolete' "$work/output"; then fail "$variant drop-in reported as removed"; fi
+done
+legacy_root autologin-modified-migration
+mkdir -p "$root$dropin_dir"
+cp "$work/dropin-edited" "$root$dropin"
+run_install
+[[ $status == 0 ]] || fail "migration with an edited drop-in exited $status"
+cmp -s "$work/dropin-edited" "$root$dropin" || fail 'migration changed an edited drop-in'
+grep -qF "Warning: kept $dropin:" "$work/output" || fail 'migration: edited drop-in not reported'
+refute_call '^rm '
+echo 'PASS a modified, newline-changed or symlinked drop-in is kept and reported'

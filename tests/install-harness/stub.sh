@@ -1,5 +1,6 @@
 #!/bin/bash
 # One recording stub for every system command the installer may reach.
+# id, getent and rm are recorded, then run for real from /helpers.
 # /calls receives every invocation. /owners records the owner each install or
 # chown would set, because an unprivileged sandbox cannot really change owners.
 set -eu
@@ -110,7 +111,7 @@ record_systemctl() {
   esac
 }
 case $cmd in
-  id|getent) exec "/helpers/$cmd" "$@" ;;
+  id|getent|rm) exec "/helpers/$cmd" "$@" ;;
   groupadd) printf 'kiosk:x:804:\n' >> /etc/group ;;
   useradd)
     printf 'kiosk:x:803:804::/var/lib/kiosk:/usr/sbin/nologin\n' >> /etc/passwd
