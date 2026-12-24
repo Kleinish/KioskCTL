@@ -502,6 +502,11 @@ fn doctor_in_sandbox(host: &Host) -> (std::process::ExitStatus, Value) {
         // fails. It says Arch, so a read that succeeds fails the test.
         fs::write(&os, b"ID=arch\n\xff\n").unwrap();
     }
+    // /etc/os-release is usually a symlink (to ../usr/lib/os-release), and
+    // older bubblewrap refuses a symlink as a mount destination: bind over
+    // the file it resolves to.
+    let os_release_mount =
+        fs::canonicalize("/etc/os-release").unwrap_or_else(|_| "/etc/os-release".into());
     let out = std::process::Command::new("bwrap")
         .args(["--unshare-all", "--die-with-parent", "--ro-bind", "/", "/"])
         .args(["--dev", "/dev", "--proc", "/proc"])
@@ -513,7 +518,7 @@ fn doctor_in_sandbox(host: &Host) -> (std::process::ExitStatus, Value) {
         .arg("/dev/dri")
         .arg("--ro-bind")
         .arg(&os)
-        .arg("/etc/os-release")
+        .arg(&os_release_mount)
         .arg("--setenv")
         .arg("PATH")
         .arg(format!("{}:/usr/bin:/bin", p.join("bin").display()))
