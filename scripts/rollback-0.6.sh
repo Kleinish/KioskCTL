@@ -11,11 +11,14 @@
 # manifest that lists exactly those files. The config, TLS pair, data and
 # accounts are not part of a snapshot, and a rollback leaves them as they are.
 #
-# A rollback checks the whole snapshot before it stops or changes anything.
-# It then stops the running units, keeps the replaced deployment as a snapshot
+# A rollback copies the snapshot into a private staging directory and checks
+# that copy (manifest, checksums, binary, current config) before it stops or
+# changes anything, so the snapshot cannot change between check and restore.
+# It then stops the KioskCTL units, keeps the replaced deployment as a snapshot
 # in /opt/kioskctl.replaced-<timestamp>, restores the files, runs
 # daemon-reload and starts the units that were running before.
 set -euo pipefail
+umask 022  # directories that install -D recreates must be readable by kiosk
 
 FILES=(
   usr/local/bin/kioskctl
@@ -66,7 +69,10 @@ save_snapshot() {
 # --- Save ----------------------------------------------------------------------
 if [ "${1:-}" = --save ]; then
   [ $# -eq 2 ] && [ -n "$2" ] || usage_error "--save needs exactly one directory"
+  case $2 in -*) usage_error "--save needs a directory, not the option '$2'" ;; esac
+  if [ "$(id -u)" -ne 0 ]; then invalid "run as root: sudo $0 --save $2"; fi
   dest=$2
+  while [ "$dest" != "${dest%/}" ] && [ "$dest" != / ]; do dest=${dest%/}; done
   if exists "$dest"; then invalid "$dest already exists; choose a new directory"; fi
   case $dest in
     */*) parent=${dest%/*} parent=${parent:-/} ;;
@@ -80,10 +86,11 @@ if [ "${1:-}" = --save ]; then
   exit 0
 fi
 
-# --- Arguments and host -------------------------------------------------------------
+# --- Arguments and preconditions ----------------------------------------------------
 for arg do
   case $arg in
     -h|--help) usage; exit 0 ;;
+    --save) usage_error "--save must be the first argument" ;;
     -*) usage_error "unknown option '$arg'" ;;
   esac
 done
@@ -94,7 +101,7 @@ case $# in
 esac
 if [ "$(id -u)" -ne 0 ]; then invalid "run as root: sudo $0 $1"; fi
 if ! id kiosk >/dev/null 2>&1; then
-  invalid "there is no 'kiosk' account. A snapshot restores a deployment made by install.sh, whose units run as kiosk; run install.sh first"
+  invalid "there is no 'kiosk' account (the Kiosk Account). A snapshot restores a deployment made by install.sh, whose units run as kiosk; run install.sh first"
 fi
 
 # --- Validate the snapshot before anything is stopped or changed ---------------
@@ -125,13 +132,23 @@ for file in "${FILES[@]}"; do
   [ -f "$SNAP/$file" ] || invalid "$SNAP/$file is missing or not a regular file"
   if [ "$SNAP/$file" -ef "/$file" ]; then invalid "$SNAP/$file is the installed deployment itself, not a snapshot"; fi
 done
-if ! (cd -- "$SNAP" && sha256sum --quiet --strict -c SHA256SUMS); then
+
+# Everything below checks and restores a private copy, not the snapshot itself.
+STAGE=$(mktemp -d)
+trap 'rm -rf -- "$STAGE"' EXIT
+for file in SHA256SUMS "${FILES[@]}"; do
+  case $file in */*) mkdir -p -- "$STAGE/${file%/*}" ;; esac
+  cp -P --preserve=mode -- "$SNAP/$file" "$STAGE/$file" || invalid "could not read $SNAP/$file"
+  if [ ! -f "$STAGE/$file" ] || [ -L "$STAGE/$file" ]; then invalid "$SNAP/$file changed while it was read"; fi
+done
+if ! (cd -- "$STAGE" && sha256sum --quiet --strict -c SHA256SUMS); then
   invalid "a file in $SNAP does not match its checksum in SHA256SUMS"
 fi
 
-bin=$SNAP/usr/local/bin/kioskctl
-[ -x "$bin" ] || invalid "$bin is not executable"
-"$bin" --version >/dev/null 2>&1 || invalid "$bin does not run ('--version' failed)"
+bin=$STAGE/usr/local/bin/kioskctl
+[ -x "$bin" ] || invalid "$SNAP/usr/local/bin/kioskctl is not executable"
+"$bin" --version >/dev/null 2>&1 \
+  || invalid "$SNAP/usr/local/bin/kioskctl does not run ('--version' failed; it runs from a copy in ${STAGE%/*}, so if that is mounted noexec, set TMPDIR to another root-only directory)"
 if [ -f "$CONFIG" ] && ! "$bin" --config "$CONFIG" check-config >/dev/null 2>&1; then
   invalid "the saved kioskctl rejects $CONFIG. Restore the $CONFIG.backup-<timestamp> that matches that release first, then rerun"
 fi
@@ -185,7 +202,7 @@ else
 fi
 
 for file in "${FILES[@]}"; do
-  if ! install -D -m "$(mode_of "$file")" -o root -g root "$SNAP/$file" "/$file"; then
+  if ! install -D -m "$(mode_of "$file")" -o root -g root "$STAGE/$file" "/$file"; then
     echo "Error: restoring /$file failed. State: the units are stopped and the files are only partly restored." >&2
     echo "Recover: fix the cause, then rerun 'sudo $0 $SNAP'.${replaced:+ The replaced deployment is in $replaced.}" >&2
     exit 1

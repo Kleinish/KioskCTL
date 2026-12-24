@@ -6,8 +6,9 @@
 # Removes what install.sh deploys: /usr/local/bin/kioskctl, the web assets and
 # session script under /opt/kioskctl, and the kioskctl-agent and
 # kioskctl-browser units (stopped and disabled first). Keeps /etc/kioskctl
-# (config, TLS pair, config backups), /var/lib/kioskctl (data), the kiosk
-# account with its home /var/lib/kiosk, and installed packages. No other file
+# (config, TLS pair, config backups), /var/lib/kioskctl (data), the Kiosk
+# Account (kiosk) with its home /var/lib/kiosk, rollback snapshots, and
+# installed packages. No other file
 # or service is touched.
 set -euo pipefail
 
@@ -60,7 +61,10 @@ done
 removed=()
 for file in "${FILES[@]}"; do
   if exists "$file"; then
-    rm -f -- "$file"
+    if ! rm -f -- "$file"; then
+      echo "Error: could not remove $file. State: the KioskCTL units are stopped and disabled; ${removed[*]:-no file} was removed before this one. Fix the cause, then rerun this script." >&2
+      exit 1
+    fi
     removed+=("$file")
   fi
 done
@@ -85,4 +89,7 @@ fi
 if [ -d "$TARGET" ]; then
   echo "Kept $TARGET: it contains files that install.sh did not deploy."
 fi
-echo "Kept /etc/kioskctl (config, TLS pair, config backups), /var/lib/kioskctl (data), the kiosk account and /var/lib/kiosk, and installed packages."
+for snapshot in "$TARGET".replaced-*; do
+  if [ -d "$snapshot" ]; then echo "Kept the rollback snapshot $snapshot (made by scripts/rollback-0.6.sh)."; fi
+done
+echo "Kept /etc/kioskctl (config, TLS pair, config backups), /var/lib/kioskctl (data), the Kiosk Account (kiosk) and its home /var/lib/kiosk, and installed packages."

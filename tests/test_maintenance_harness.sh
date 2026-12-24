@@ -15,7 +15,7 @@ mounts=()
 for dir in /lib /lib64 /usr/lib /usr/lib64; do
   [[ ! -d $dir ]] || mounts+=(--ro-bind "$dir" "$dir")
 done
-for cmd in bash cat cp date mkdir mv rm rmdir sed sha256sum; do mounts+=(--ro-bind "$(type -P "$cmd")" "/bin/$cmd"); done
+for cmd in bash cat cp date mkdir mktemp mv rm rmdir sed sha256sum; do mounts+=(--ro-bind "$(type -P "$cmd")" "/bin/$cmd"); done
 for cmd in id getent install; do mounts+=(--ro-bind "$(type -P "$cmd")" "/helpers/$cmd"); done
 stub="$PWD/tests/install-harness/stub.sh"
 for cmd in id getent install groupadd useradd groupmod usermod systemctl loginctl openssl chown pacman Xwayland; do
@@ -64,7 +64,7 @@ sandbox() {
   bwrap --unshare-all --die-with-parent --uid "$uid" --gid "$uid" --clearenv --setenv PATH /bin \
     --setenv BASH_ENV /bash-env --setenv KIOSKCTL_BINARY /src/kioskctl \
     --bind "$root" / --bind "$work/calls" /calls --bind "$owners" /owners --dev /dev \
-    --dir /usr/local/bin --ro-bind "$source_dir" /src \
+    --dir /usr/local/bin --tmpfs /tmp --ro-bind "$source_dir" /src \
     --ro-bind "$work/bash-env" /bash-env "${mounts[@]}" "${bwrap_extra[@]}" \
     "$@"
 }
@@ -286,7 +286,7 @@ echo 'PASS install.sh after an uninstall redeploys and reuses the kept config an
 rollback_fixture() {  # NAME [install.sh ARGS]
   install_fixture "$@"
   mkdir -p "$root/var/backups"
-  rollback --save /var/backups/kioskctl-a
+  rollback --save /var/backups/kioskctl-a/  # a trailing slash names the same directory
   expect_status 0 '--save'
   source_dir=$bundle_b
   run /bin/bash /src/install.sh
@@ -332,6 +332,12 @@ rollback "${replaced[0]#"$root"}"
 expect_status 0 'roll forward with the replaced copy'
 assert_installed "$bundle_b"
 echo 'PASS rollback keeps the replaced deployment as a snapshot that rolls forward again'
+
+uninstall
+expect_status 0 'uninstall after rollbacks'
+expect_output "Kept the rollback snapshot ${replaced[0]#"$root"}"
+assert_release "$bundle_b" "${replaced[0]}"
+echo 'PASS uninstall keeps rollback snapshots in /opt/kioskctl.replaced-* and names them'
 
 rollback_fixture rollback-inactive
 rollback /var/backups/kioskctl-a
@@ -393,10 +399,10 @@ for extra in opt/kioskctl/web/extra.js ../../../etc/passwd; do
 done
 v=$(variant duplicate); sed -n '1p' "$root$v/SHA256SUMS" >> "$root$v/SHA256SUMS"
 bad_input 'duplicate manifest entry' 1 'more than once' "$v"
-v=$(variant symlink); ln -sf /usr/local/bin/kioskctl "$root$v/usr/local/bin/kioskctl"
-bad_input 'symlinked file' 1 'symlink' "$v"
-v=$(variant symlink-dir); rm -rf "$root$v/opt"; ln -s /opt "$root$v/opt"
-bad_input 'symlinked directory' 1 'symlink' "$v"
+v=$(variant linked-file); ln -sf /usr/local/bin/kioskctl "$root$v/usr/local/bin/kioskctl"
+bad_input 'symlinked file' 1 "passes through the symlink $v/usr/local/bin/kioskctl" "$v"
+v=$(variant linked-dir); rm -rf "$root$v/opt"; ln -s /opt "$root$v/opt"
+bad_input 'symlinked directory' 1 "passes through the symlink $v/opt;" "$v"
 echo 'PASS a snapshot that is not complete, intact and free of symlinks is rejected before any change'
 
 v=$(variant bad-binary); printf '#!/bin/bash\nexit 1\n' > "$root$v/usr/local/bin/kioskctl"; resum "$v"
@@ -425,11 +431,34 @@ echo 'PASS rollback refuses the live system as input, a host without the kiosk a
 
 bad_input '--save into an existing directory' 1 'already exists' --save "$snap"
 bad_input '--save without a directory' 2 'Usage:' --save
+bad_input '--save with an option as directory' 2 "not the option '--help'" --save --help
+bad_input '--save after the directory' 2 '--save must be the first argument' /var/backups/new --save
+uid=1000
+bad_input '--save as non-root' 1 'run as root' --save /var/backups/new
+uid=0
 mv "$root/opt/kioskctl/web/style.css" "$work/style.css"
 bad_input '--save of an incomplete deployment' 1 '/opt/kioskctl/web/style.css' --save /var/backups/new
 [[ ! -e $root/var/backups/new ]] || fail '--save created a partial snapshot'
 mv "$work/style.css" "$root/opt/kioskctl/web/style.css"
 echo 'PASS --save refuses an existing directory or an incomplete deployment before writing anything'
+
+# --- Rollback onto an uninstalled Kiosk, with a restrictive umask ----------------
+rollback_fixture rollback-after-uninstall --activate
+uninstall
+expect_status 0 'uninstall before rollback'
+umask 027
+rollback /var/backups/kioskctl-a
+umask 022
+expect_status 0 'rollback after an uninstall'
+assert_installed "$bundle_a"
+for dir in /opt/kioskctl /opt/kioskctl/web /opt/kioskctl/scripts; do
+  [[ $(stat -c %a "$root$dir") == 755 ]] || fail "$dir recreated with mode $(stat -c %a "$root$dir")"
+done
+expect_output 'no copy of it was kept'
+replaced=("$root"/opt/kioskctl.replaced-*)
+[[ ! -e ${replaced[0]} ]] || fail 'a copy of an incomplete deployment was kept'
+refute_call '^systemctl (start|stop)'
+echo 'PASS rollback onto an uninstalled Kiosk recreates 0755 directories, keeps no copy and starts nothing'
 
 # --- Rollback service failures -----------------------------------------------
 use_root rollback-invalid
