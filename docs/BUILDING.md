@@ -42,6 +42,12 @@ cp target/release/kioskctl dist/
 cp -a install.sh uninstall.sh systemd scripts web examples docs README.md LICENSE CHANGELOG.md dist/
 ```
 
+The release directory then also holds the maintenance commands: `uninstall.sh`
+(which runs `scripts/uninstall.sh`) and `scripts/rollback-0.6.sh`. The release
+supporting-files tarball contains `scripts/`, so both commands ship there too.
+See [Uninstalling](INSTALLATION.md#uninstalling) and
+[Rolling back an Upgrade](INSTALLATION.md#rolling-back-an-upgrade).
+
 The Rust binary is only the management agent. Each kiosk still needs its native packages and session dependencies: Cage, Chromium when using the browser launcher, SeatD, and the systemd service files. Use `install.sh` from the release directory on the target host.
 
 To install a prebuilt binary without Rust or Cargo on the kiosk, copy the matching file into the release directory and pass its path explicitly:

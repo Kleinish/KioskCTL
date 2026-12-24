@@ -75,6 +75,9 @@ the installed files:
   if it is running (`systemctl try-restart`), so the enabled/disabled choice
   stays as it was.
 
+To be able to roll an Upgrade back, save a snapshot first; see
+[Rolling back an Upgrade](#rolling-back-an-upgrade).
+
 Before an Upgrade or a Legacy Account migration, the installer copies
 `/etc/kioskctl/config.yaml` to `config.yaml.backup-<timestamp>` only when the
 config differs from the newest existing backup of that form (other file names
@@ -115,6 +118,110 @@ it stops without changing anything.
 If a stop, start or any step in between fails, the installer exits non-zero
 and prints the state of the Kiosk (for example, "nothing was renamed"), the
 units that were running before, and how to recover.
+
+### Uninstalling
+
+The release directory has `uninstall.sh`; it runs `scripts/uninstall.sh`, which
+the release supporting-files tarball also contains. Run either as root from the
+unpacked bundle:
+
+```bash
+sudo ./uninstall.sh            # or: sudo scripts/uninstall.sh
+```
+
+It stops and disables `kioskctl-agent.service` and `kioskctl-browser.service`,
+checks that both are inactive, then removes **only** these seven files that the
+installer deployed, and runs `systemctl daemon-reload`:
+
+- `/usr/local/bin/kioskctl`
+- `/opt/kioskctl/web/{index.html,app.js,style.css}` and
+  `/opt/kioskctl/scripts/kioskctl-session`
+- `/etc/systemd/system/kioskctl-{agent,browser}.service`
+
+`/opt/kioskctl` and its `web/` and `scripts/` directories are removed only when
+they are empty; files you added there are kept, and the uninstaller says so.
+
+It keeps `/etc/kioskctl` (config, TLS pair and config backups),
+`/var/lib/kioskctl` (Browser profile, screensaver images, plugin data), the
+Kiosk Account (`kiosk`) and its home `/var/lib/kiosk`, rollback snapshots in
+`/opt/kioskctl.replaced-<timestamp>` (named in its output), and the installed
+packages (it never calls `pacman`). No other unit or file is touched, including
+units and tools of your own that share the `kioskctl-` prefix. Running
+`install.sh` again later reuses the kept config and TLS pair. To remove the rest
+by hand:
+
+```bash
+sudo rm -r /etc/kioskctl /var/lib/kioskctl /var/lib/kiosk
+sudo userdel kiosk
+getent group kiosk && sudo groupdel kiosk   # if userdel left the group
+```
+
+If the stop fails or a unit is still running afterwards, the uninstaller exits
+non-zero before it removes any file. Unknown arguments, or running it without
+root, also exit non-zero with nothing changed. A second run finds nothing to
+remove and exits 0.
+
+### Rolling back an Upgrade
+
+`scripts/rollback-0.6.sh` (in the release directory and the tarball) returns a
+Kiosk to a deployment saved before an Upgrade. The installer does not save one
+for you: take the snapshot yourself, from the new release's directory, before
+you run its installer. Releases older than this one have no `--save`, so use
+the new release's script.
+
+```bash
+cd kioskctl-<new version>
+sudo mkdir -p /var/backups
+sudo scripts/rollback-0.6.sh --save /var/backups/kioskctl-before-upgrade
+sudo ./install.sh
+# to go back:
+sudo scripts/rollback-0.6.sh /var/backups/kioskctl-before-upgrade
+```
+
+A snapshot holds the deployed files at their paths below the directory
+(`usr/local/bin/kioskctl`, `opt/kioskctl/web/…`,
+`opt/kioskctl/scripts/kioskctl-session`,
+`etc/systemd/system/kioskctl-{agent,browser}.service`) and a `SHA256SUMS` that
+lists exactly those files. `--save` needs root, a new directory (its parent
+must exist) and a complete installed deployment; otherwise it writes nothing.
+
+The rollback copies the snapshot to a private directory under `/tmp` (or
+`$TMPDIR`) and checks that copy before it stops or changes anything, so the
+files it checked are the files it restores. It exits non-zero with
+`Nothing was changed.` when:
+
+- it is not run as root, or the Kiosk Account (`kiosk`) does not exist (run
+  `install.sh` first);
+- no directory is given, there is more than one, `--save` is not the first
+  argument, or an option is unknown;
+- the directory is missing, has no `SHA256SUMS` (for example an old
+  `/opt/kioskctl.backup-<timestamp>` copy), or is `/`;
+- `SHA256SUMS` misses a file, lists another path or a path twice, or a file does
+  not match its checksum;
+- a file in the snapshot is a symlink or is reached through one;
+- the saved `kioskctl` is not executable, `kioskctl --version` fails, or it
+  rejects `/etc/kioskctl/config.yaml`. In that case restore the
+  `config.yaml.backup-<timestamp>` that matches the older release first.
+
+Then it stops the KioskCTL units that are not inactive and checks that they
+are, copies the replaced deployment to `/opt/kioskctl.replaced-<timestamp>`
+(itself a snapshot, so `rollback-0.6.sh /opt/kioskctl.replaced-<timestamp>`
+returns to it), restores the saved files as `root:root` with the installer's
+modes (missing directories are created 0755), runs `systemctl daemon-reload`
+and starts the units that were active before. A Browser that was not running
+stays stopped. When the installed deployment is incomplete, for example after
+an uninstall, no copy is kept and a warning says so. A failed stop exits
+non-zero before any file changes; a failed reload or start exits non-zero with
+the state and how to recover.
+
+The rollback does not change which units are enabled: the units of every 0.6
+release are `WantedBy=multi-user.target`, so the existing enable links still
+apply.
+
+A rollback never touches `/etc/kioskctl` (config, TLS pair, backups),
+`/var/lib/kioskctl` or the accounts. It restores a deployment made by this
+installer only: a v0.5.2 install (the Python agent and the Legacy Account) cannot
+be restored with it.
 
 ### Install target
 
