@@ -404,20 +404,26 @@ abort_migration() {
 
 # service_step DESCRIPTION COMMAND... — run a service-manager step after
 # deployment; on failure, exit non-zero and say how to recover.
-service_step() {
-  local what=$1
-  shift
-  "$@" && return 0
-  echo "Error: $what failed: $*" >&2
+report_deployed_state() {
   if $LEGACY_MIGRATION; then
     echo "State: the 'kioskctl' account was already migrated to 'kiosk' (uid=${LEGACY_UID}, gid=${LEGACY_GID}), and the application files and units are deployed. KioskCTL services may not be running." >&2
   else
     echo "State: the account, application files and units are deployed. KioskCTL services may not be running." >&2
   fi
-  echo "Recover: $(diagnose_hint), fix the cause, then run 'sudo $*' or rerun this installer." >&2
+}
+report_restart_units() {
   if $LEGACY_MIGRATION && ((${#RESTART_UNITS[@]})); then
     echo "Units that were running before the migration: ${RESTART_UNITS[*]}" >&2
   fi
+}
+service_step() {
+  local what=$1
+  shift
+  "$@" && return 0
+  echo "Error: $what failed: $*" >&2
+  report_deployed_state
+  echo "Recover: $(diagnose_hint), fix the cause, then run 'sudo $*' or rerun this installer." >&2
+  report_restart_units
   exit 1
 }
 
@@ -604,12 +610,15 @@ fi
 
 # --- Browser activation ---
 if $ACTIVATE; then
-  echo "Activating kiosk mode and starting the Browser…"
-  # The Browser's Cage session needs SeatD for the seat. Start it first, and
-  # change nothing about kiosk mode or the Browser if it does not come up.
+  echo "Starting SeatD, enabling kiosk mode and starting the Browser…"
+  # The Session needs SeatD for the seat. Start it first, and leave kiosk mode
+  # and the Browser as they are if it does not come up.
   if ! systemctl enable --now seatd.service; then
-    echo "Error: enabling and starting seatd.service failed. Kiosk mode was not enabled and the Browser was not started." >&2
+    echo "Error: starting SeatD failed: systemctl enable --now seatd.service" >&2
+    echo "Kiosk mode and the Browser were left as they were: kioskctl enable did not run and kioskctl-browser.service was not enabled or started." >&2
+    report_deployed_state
     echo "Recover: check 'systemctl status seatd.service' and 'journalctl -b -u seatd.service', fix the cause, then rerun this installer with --activate." >&2
+    report_restart_units
     exit 1
   fi
   service_step "enabling kiosk mode" /usr/local/bin/kioskctl --config "$CONFIG" enable
