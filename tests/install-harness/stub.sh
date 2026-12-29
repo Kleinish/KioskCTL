@@ -102,6 +102,7 @@ record_systemctl() {
       for unit do printf '%s inactive\n' "$unit" >> /systemd-state; done ;;
     start|restart|enable)
       [[ $verb != enable || $1 == --now ]] || exit 0
+      if [[ -e /fixture/seatd-fails && " $* " == *' seatd.service '* ]]; then echo "Job for seatd.service failed." >&2; exit 1; fi
       if [[ -e /fixture/systemctl-start-fails ]]; then echo "Job for $* failed." >&2; exit 1; fi
       for unit do [[ $unit == --* ]] || printf '%s active\n' "$unit" >> /systemd-state; done ;;
     try-restart)  # restarts running units only; a stopped unit stays stopped

@@ -109,6 +109,8 @@ assert_unchanged() {
 }
 # try-restart is not an activation change: it restarts only a running Browser.
 browser_activation_call='^systemctl (enable|disable|start|stop|restart|mask) (--now )?([^ ]+ )*kioskctl-browser|^kioskctl .*(enable|disable)$'
+# Any service call on SeatD. Anchored on systemctl: pacman also names the seatd package.
+seatd_call='^systemctl .*seatd'
 
 # --- Runtime packages: a baseline only, never a Driver ---------------------
 # Drivers are hardware-facing packages the Operator installs (spec #39).
@@ -186,11 +188,12 @@ grep -q 'Warning: Xwayland' "$work/output" || fail 'no Xwayland warning'
 echo 'PASS missing Xwayland warns and the install succeeds'
 
 refute_call "$browser_activation_call"
+refute_call "$seatd_call"
 [[ ! -e $root/etc/kioskctl/kiosk.enabled ]] || fail 'kiosk mode enabled without --activate'
 grep -qF 'kioskctl enable && sudo systemctl enable --now kioskctl-browser.service' "$work/output" \
   || fail 'enable command not printed'
 assert_call_order 'systemctl daemon-reload' 'systemctl enable --now kioskctl-agent.service'
-echo 'PASS fresh install leaves the Browser inactive and prints the enable command'
+echo 'PASS fresh install leaves kiosk mode, SeatD and the Browser alone and prints the enable command'
 
 # --- Fresh Install with --activate ----------------------------------------
 new_root activate
@@ -198,11 +201,13 @@ bwrap_binds=(--ro-bind "$stub" /bin/Xwayland)
 run_install --activate
 [[ $status == 0 ]] || fail "--activate install exited $status"
 assert_call_order 'systemctl daemon-reload' \
+  'systemctl enable --now seatd.service' \
   'kioskctl --config /etc/kioskctl/config.yaml enable' \
-  'systemctl enable --now kioskctl-browser.service'
+  'systemctl enable --now kioskctl-browser.service' || fail '--activate order is not SeatD, kiosk mode, Browser'
+[[ $(grep -cE "$seatd_call" "$work/calls") == 1 ]] || fail '--activate: expected exactly one SeatD call'
 [[ -f $root/etc/kioskctl/kiosk.enabled ]] || fail 'kiosk mode not enabled'
 if grep -q 'Xwayland' "$work/output"; then fail 'Xwayland warning although Xwayland exists'; fi
-echo 'PASS --activate enables kiosk mode before starting the Browser'
+echo 'PASS --activate starts SeatD, then enables kiosk mode, then starts the Browser'
 
 # --- Reruns keep the activation choice -------------------------------------
 use_root fresh
@@ -506,6 +511,50 @@ has_backup_of() {
   return 1
 }
 tls=/etc/kioskctl/tls
+
+# --- SeatD failure during --activate (#59) ---------------------------------
+# The systemctl stub fails any start or enable --now that names seatd.service.
+seatd_fails=(--ro-bind "$stub" /fixture/seatd-fails)
+# assert_seatd_failure WHAT: nonzero exit, an error naming seatd.service, one SeatD
+# attempt, and no kiosk-mode enable and no Browser activation after it. The
+# migration's own Browser stop comes before SeatD, so only later calls count.
+assert_seatd_failure() {
+  local after
+  [[ $status != 0 ]] || fail "$1: SeatD failure exited 0"
+  grep -qx 'Error: starting SeatD failed: systemctl enable --now seatd.service' "$work/output" \
+    || fail "$1: no error naming seatd.service"
+  grep -q "^Recover: check 'systemctl status seatd.service'" "$work/output" || fail "$1: no recovery information"
+  [[ $(grep -cE "$seatd_call" "$work/calls") == 1 ]] || fail "$1: expected exactly one SeatD call"
+  grep -qx 'systemctl enable --now seatd.service' "$work/calls" || fail "$1: SeatD was not started with enable --now"
+  after=$(sed '1,/^systemctl enable --now seatd\.service$/d' "$work/calls")
+  if grep -E "$browser_activation_call" <<< "$after"; then fail "$1: kiosk mode or Browser activated after the SeatD failure"; fi
+}
+
+new_root seatd-fails
+bwrap_binds=("${seatd_fails[@]}")
+run_install --activate
+assert_seatd_failure 'Fresh Install'
+refute_call "$browser_activation_call"
+[[ ! -e $root/etc/kioskctl/kiosk.enabled ]] || fail 'Fresh Install: kiosk mode marker written after a SeatD failure'
+grep -q '^State: the account, application files and units are deployed' "$work/output" || fail 'Fresh Install: no state reported'
+echo 'PASS a SeatD failure on a Fresh Install exits non-zero, names seatd.service, and enables neither kiosk mode nor the Browser'
+
+installed_root seatd-fails-rerun --activate
+bwrap_binds=("${seatd_fails[@]}")
+run_install --activate
+assert_seatd_failure 'unchanged rerun'
+refute_call "$browser_activation_call"
+[[ -f $root/etc/kioskctl/kiosk.enabled ]] || fail 'unchanged rerun: SeatD failure turned kiosk mode off'
+echo 'PASS a SeatD failure on a rerun keeps kiosk mode as it was and leaves the Browser alone'
+
+legacy_root seatd-fails-migration
+bwrap_binds=("${seatd_fails[@]}")
+run_install --activate
+assert_seatd_failure 'Legacy Account migration'
+grep -q "^State: the 'kioskctl' account was already migrated" "$work/output" || fail 'migration: no migration state reported'
+grep -q '^Units that were running before the migration: .*kioskctl-browser.service' "$work/output" \
+  || fail 'migration: units to bring back not named'
+echo 'PASS a SeatD failure after a migration reports the migration state and the units to bring back'
 
 installed_root rerun-fresh
 [[ -s $root$tls/server.crt && -s $root$tls/server.key ]] || fail 'Fresh Install did not generate a TLS pair'
