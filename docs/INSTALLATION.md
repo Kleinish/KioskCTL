@@ -333,9 +333,12 @@ command that turns it on:
 sudo kioskctl enable && sudo systemctl enable --now kioskctl-browser.service
 ```
 
-To do it in one step, run `sudo ./install.sh --activate`. That enables kiosk
-mode first and then enables and starts the Browser. Without `--activate`, a
-rerun or Upgrade never changes the enabled/disabled choice.
+To do it in one step, run `sudo ./install.sh --activate`. That enables and
+starts SeatD (`seatd.service`), then enables kiosk mode, then enables and
+starts the Browser. If SeatD cannot be enabled or started, the installer stops
+with an error naming `seatd.service` and leaves kiosk mode and the Browser as
+they were. Without `--activate`, the installer does not enable or start SeatD,
+and a rerun or Upgrade never changes the enabled/disabled choice.
 
 ### Xwayland
 

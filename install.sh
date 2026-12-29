@@ -42,7 +42,7 @@ declare -a RUNTIME_ALL=(
 )
 
 # --- Flags ---
-# --activate: enable kiosk mode and start the Browser at the end of this run.
+# --activate: start SeatD, enable kiosk mode and start the Browser at the end of this run.
 DRY_RUN=false
 ACTIVATE=false
 for arg in "$@"; do
@@ -605,6 +605,13 @@ fi
 # --- Browser activation ---
 if $ACTIVATE; then
   echo "Activating kiosk mode and starting the Browser…"
+  # The Browser's Cage session needs SeatD for the seat. Start it first, and
+  # change nothing about kiosk mode or the Browser if it does not come up.
+  if ! systemctl enable --now seatd.service; then
+    echo "Error: enabling and starting seatd.service failed. Kiosk mode was not enabled and the Browser was not started." >&2
+    echo "Recover: check 'systemctl status seatd.service' and 'journalctl -b -u seatd.service', fix the cause, then rerun this installer with --activate." >&2
+    exit 1
+  fi
   service_step "enabling kiosk mode" /usr/local/bin/kioskctl --config "$CONFIG" enable
   service_step "starting the Browser" systemctl enable --now kioskctl-browser.service
 elif $FRESH_INSTALL; then
