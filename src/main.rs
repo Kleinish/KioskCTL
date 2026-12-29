@@ -7,7 +7,7 @@ use axum::{
     routing::{get, post},
 };
 use clap::{Parser, Subcommand};
-use kioskctl::{VERSION, browser, config, doctor, hardware, plugin, state::AppState, system};
+use kioskctl::{VERSION, browser, config, doctor, hardware, plugin, state::AppState, system, tls};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -27,6 +27,14 @@ struct Cli {
         default_value = "/etc/kioskctl/config.yaml"
     )]
     config: PathBuf,
+    /// Directory holding the Agent's TLS pair (`server.crt`, `server.key`).
+    #[arg(
+        long,
+        env = "KIOSKCTL_TLS_DIR",
+        default_value = "/etc/kioskctl/tls",
+        hide = true
+    )]
+    tls_dir: PathBuf,
     #[command(subcommand)]
     command: Option<Cmd>,
 }
@@ -50,7 +58,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let cfg = config::load(&cli.config)?;
     match cli.command.unwrap_or(Cmd::Serve) {
-        Cmd::Serve => serve(cfg, cli.config).await,
+        Cmd::Serve => serve(cfg, cli.config, &cli.tls_dir).await,
         Cmd::CheckConfig => {
             println!("configuration is valid (schema {})", config::CONFIG_VERSION);
             Ok(())
@@ -144,7 +152,10 @@ async fn restore_display_config(c: &Value) {
     }
 }
 
-async fn serve(cfg: Value, path: PathBuf) -> Result<()> {
+async fn serve(cfg: Value, path: PathBuf, tls_dir: &Path) -> Result<()> {
+    // Check the TLS pair before anything else: the Agent never serves the
+    // Management API over plain HTTP to the LAN.
+    let tls = tls::load(&tls_dir.join("server.crt"), &tls_dir.join("server.key"))?;
     let host = cfg
         .pointer("/admin/host")
         .and_then(Value::as_str)
@@ -204,7 +215,13 @@ async fn serve(cfg: Value, path: PathBuf) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&bind)
         .await
         .with_context(|| format!("bind {bind}"))?;
-    tracing::info!("kioskctl {VERSION} listening on {bind}");
+    let listener = tls::ManagementListener::new(listener, tls.config)?;
+    // Printed, not logged: the default log filter hides info, and the
+    // Operator needs the fingerprint in the journal to pin the certificate.
+    eprintln!(
+        "kioskctl {VERSION} listening on https://{bind} (plain HTTP from loopback only); certificate SHA-256 fingerprint {}",
+        tls.fingerprint
+    );
     axum::serve(listener, app).await?;
     Ok(())
 }

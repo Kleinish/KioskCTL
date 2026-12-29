@@ -61,6 +61,11 @@ assert_call_order() {
 refute_call() {
   if grep -E "$1" "$work/calls"; then fail "unexpected call matching: $1"; fi
 }
+# The installer prints the fingerprint of the certificate now in the fake root.
+assert_fingerprint_printed() {
+  grep -qxF "TLS certificate SHA-256 fingerprint (pin this in your browser or client): FP:$(< "$root/etc/kioskctl/tls/server.crt")" \
+    "$work/output" || fail "$1: TLS certificate fingerprint not printed"
+}
 
 # Effective owner of a path in the fake root: the last install/chown that set it
 # (directly, or through a recursive chown of a parent); the installer runs as root.
@@ -484,7 +489,8 @@ snapshot_rerun() {
   snapshot
   cp "$owners" "$work/owners-before"
 }
-readonly_calls='^(id|getent) |^kioskctl (--version|--config [^ ]+ (check-config|print-config))$'
+fingerprint_call='openssl x509 -noout -fingerprint -sha256 -in /etc/kioskctl/tls/server.crt'
+readonly_calls="^(id|getent) |^kioskctl (--version|--config [^ ]+ (check-config|print-config))\$|^$fingerprint_call\$"
 # Same tree (files, TLS, backups, passwd/group, unit state), same ownership
 # ledger, and only calls matching the allowed regex.
 assert_as_snapshot() {
@@ -559,14 +565,17 @@ echo 'PASS a SeatD failure after a migration reports the migration state and the
 installed_root rerun-fresh
 [[ -s $root$tls/server.crt && -s $root$tls/server.key ]] || fail 'Fresh Install did not generate a TLS pair'
 assert_call_order "openssl req -x509 -newkey rsa:4096 -keyout $tls/server.key -out $tls/server.crt -days 365 -nodes -subj /CN=kioskctl" \
-  "chown -R root:kiosk $tls"
+  "chown -R root:kiosk $tls" "$fingerprint_call"
+assert_fingerprint_printed 'Fresh Install'
 [[ $(count_backups) == 0 ]] || fail 'Fresh Install made a config backup'
 snapshot_rerun
 run_install
 [[ $status == 0 ]] || fail "unchanged rerun exited $status"
 assert_as_snapshot "$readonly_calls|^pacman " 'unchanged rerun after a Fresh Install'
 grep -q '^Unchanged rerun' "$work/output" || fail 'unchanged rerun not reported'
+assert_fingerprint_printed 'unchanged rerun'
 echo 'PASS an unchanged rerun after a Fresh Install changes nothing and restarts nothing'
+echo 'PASS a Fresh Install and an unchanged rerun print the TLS certificate fingerprint'
 
 installed_root rerun-active --activate
 snapshot_rerun
@@ -612,7 +621,8 @@ for change in binary web/app.js scripts/kioskctl-session systemd/kioskctl-browse
   refute_call "$browser_activation_call"
   [[ -f $root/etc/kioskctl/kiosk.enabled ]] || fail 'Upgrade changed the activation choice'
   diff -r "$work/tls-before" "$root$tls" || fail 'Upgrade changed the TLS pair'
-  refute_call '^openssl '
+  refute_call '^openssl req '
+  assert_fingerprint_printed "Upgrade with a changed $change"
   # (process substitution: under pipefail, diff's exit 1 would hide a grep match)
   if grep -F " $tls" <(diff "$work/owners-before" "$owners"); then fail 'Upgrade changed TLS ownership'; fi
 done
@@ -658,9 +668,22 @@ rm -rf "$work/tls-before" && cp -a "$root$tls" "$work/tls-before"
 run_install
 [[ $status == 0 ]] || fail "install with an operator TLS pair exited $status"
 diff -r "$work/tls-before" "$root$tls" || fail 'operator TLS pair changed'
-refute_call '^openssl '
+refute_call '^openssl req '
+grep -qxF 'TLS certificate SHA-256 fingerprint (pin this in your browser or client): FP:OPERATOR CERT' "$work/output" \
+  || fail 'fingerprint of the operator certificate not printed'
 refute_call "^chown .*$tls"
-echo 'PASS an existing complete TLS pair is preserved byte for byte'
+echo 'PASS an existing complete TLS pair is preserved byte for byte and its fingerprint printed'
+
+new_root tls-unreadable
+mkdir -p "$root$tls"
+printf 'GARBAGE\n' > "$root$tls/server.crt"
+printf 'GARBAGE\n' > "$root$tls/server.key"
+run_install
+[[ $status == 0 ]] || fail "install with an unreadable TLS certificate exited $status"
+grep -qF "Warning: $tls/server.crt is not a readable PEM certificate. The Agent serves the Management API over HTTPS only" "$work/output" \
+  || fail 'unreadable certificate: no warning'
+if grep -q 'fingerprint (pin this' "$work/output"; then fail 'unreadable certificate: a fingerprint was printed'; fi
+echo 'PASS an unreadable TLS certificate gets a warning that the Agent will not start, not a fingerprint'
 
 for lone in server.crt server.key; do
   other=server.crt
@@ -721,7 +744,7 @@ run_install --activate
 [[ $status == 0 ]] || fail "unchanged rerun with --activate exited $status"
 grep -q '^Unchanged rerun' "$work/output" || fail 'unchanged rerun with --activate not reported'
 assert_call_order 'kioskctl --config /etc/kioskctl/config.yaml enable' 'systemctl enable --now kioskctl-browser.service'
-refute_call '^(install|cp|chown|openssl) |^systemctl (daemon-reload|restart|try-restart) |kioskctl-agent'
+refute_call '^(install|cp|chown) |^openssl req |^systemctl (daemon-reload|restart|try-restart) |kioskctl-agent'
 echo 'PASS an unchanged rerun with --activate only turns on kiosk mode and the Browser'
 
 # --- Obsolete tty1 autologin drop-in (#52) -----------------------------------

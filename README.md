@@ -39,7 +39,7 @@ A Fresh Install starts the Agent but leaves kiosk mode off and the Browser stopp
 
 The installer preserves `/etc/kioskctl/config.yaml` and an existing TLS pair, backs up the config only when it has changed since the last backup, and validates the config. A rerun with an unchanged bundle changes nothing and restarts nothing; a changed binary, web asset, session script or unit is an Upgrade that redeploys and restarts the Agent (and the Browser, if it is running). A machine that still has the Legacy Account from 0.5 or earlier is migrated to the Kiosk Account (`kiosk`). See [Rerunning and upgrading](docs/INSTALLATION.md#rerunning-and-upgrading) and [Migrating from the Legacy Account](docs/INSTALLATION.md#migrating-from-the-legacy-account).
 
-Open `http://KIOSK-IP:2324` and enter the token from `admin.auth.token`. Replace the default token and restrict TCP 2324 to the administration network.
+Open `https://KIOSK-IP:2324` and enter the token from `admin.auth.token`. The Agent serves the Management API and UI over HTTPS only, with the self-signed certificate the installer generates; compare the browser's certificate fingerprint with the one the installer prints before you accept it. Plain HTTP is served only over loopback, so the kiosk Browser can load the UI at `http://127.0.0.1:2324`. Replace the default token and restrict TCP 2324 to the administration network. See [Management API and UI over HTTPS](docs/INSTALLATION.md#management-api-and-ui-over-https).
 
 Check the Kiosk with:
 
