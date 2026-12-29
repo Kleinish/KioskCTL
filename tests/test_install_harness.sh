@@ -526,7 +526,7 @@ assert_seatd_failure() {
   grep -q "^Recover: check 'systemctl status seatd.service'" "$work/output" || fail "$1: no recovery information"
   [[ $(grep -cE "$seatd_call" "$work/calls") == 1 ]] || fail "$1: expected exactly one SeatD call"
   grep -qx 'systemctl enable --now seatd.service' "$work/calls" || fail "$1: SeatD was not started with enable --now"
-  after=$(sed '1,/^systemctl enable --now seatd\.service$/d' "$work/calls")
+  after=$(sed '0,/^systemctl enable --now seatd\.service$/d' "$work/calls")
   if grep -E "$browser_activation_call" <<< "$after"; then fail "$1: kiosk mode or Browser activated after the SeatD failure"; fi
 }
 
