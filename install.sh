@@ -603,6 +603,14 @@ else
   fi
 fi
 
+# The Operator pins the self-signed certificate by this fingerprint. The Agent
+# prints the same value to its journal when it starts.
+if TLS_FINGERPRINT=$(openssl x509 -noout -fingerprint -sha256 -in "$TLS_CERT" 2>/dev/null); then
+  echo "TLS certificate SHA-256 fingerprint (pin this in your browser or client): ${TLS_FINGERPRINT#*=}"
+else
+  echo "Warning: $TLS_CERT is not a readable PEM certificate. The Agent serves the Management API over HTTPS only and will not start until $TLS_CERT and $TLS_KEY are a valid pair." >&2
+fi
+
 # Xwayland is optional: the Browser runs as a native Wayland client.
 if ! command -v Xwayland >/dev/null 2>&1; then
   echo "Warning: Xwayland is not installed. Cage logs a harmless Xwayland error, and X11-only Launcher Apps cannot start. Install it with: sudo pacman -S xorg-xwayland" >&2

@@ -138,9 +138,17 @@ case $cmd in
     esac ;;
   systemctl) record_systemctl "$@" ;;
   openssl)
+    [[ ! -e /fixture/openssl-fails ]] || exit 1
+    # x509 -noout -fingerprint -sha256 -in CERT: a fingerprint derived from
+    # the certificate's content; fails like openssl when CERT is not one.
+    if [[ $1 == x509 ]]; then
+      cert=${*: -1}
+      [[ -f $cert && $(< "$cert") == *CERT* ]] || exit 1
+      printf 'sha256 Fingerprint=FP:%s\n' "$(< "$cert")"
+      exit 0
+    fi
     # req -x509 ... -keyout KEY -out CERT: write a pair that differs on every
     # call, so a regenerated pair is detectable.
-    [[ ! -e /fixture/openssl-fails ]] || exit 1
     while (($#)); do
       case $1 in
         -keyout) printf 'KEY %s-%s\n' "$$" "$RANDOM" > "$2"; shift 2 ;;

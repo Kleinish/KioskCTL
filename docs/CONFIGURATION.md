@@ -7,7 +7,7 @@ The default is `/etc/kioskctl/config.yaml`; override it with `--config` or `KIOS
 | `device` | Friendly kiosk name |
 | `browser` | URL, executable/profile, tabs, zoom, touch UI, prompts |
 | `launcher` | Optional native/local application launched instead of Chromium |
-| `admin` | Bind address, port, API-token authentication |
+| `admin` | Bind address, port, API-token authentication. Served over HTTPS only with `/etc/kioskctl/tls/server.{crt,key}`; plain HTTP from loopback only (see [INSTALLATION](INSTALLATION.md#management-api-and-ui-over-https)) |
 | `system` | User, TTY/session service, power-action policy |
 | `display` | Output, mode, refresh, scale, transform, brightness |
 | `input` | Touch rotation and pointer/touchpad suppression |

@@ -178,7 +178,9 @@ The TLS pair `/etc/kioskctl/tls/server.crt` and `server.key` is generated
 including one you supplied, is kept byte for byte, with its owner and mode. If
 only one of the two files exists, the installer stops before it changes
 anything and names the missing file: restore it, or move the lone file aside to
-get a new self-signed pair.
+get a new self-signed pair. Every run that gets this far prints the
+certificate's SHA-256 fingerprint; see
+[Management API and UI over HTTPS](#management-api-and-ui-over-https).
 
 ### Migrating from the Legacy Account
 
@@ -315,6 +317,41 @@ A rollback never touches `/etc/kioskctl` (config, TLS pair, backups),
 installer only: a v0.5.2 install (the Python agent and the Legacy Account) cannot
 be restored with it.
 
+### Management API and UI over HTTPS
+
+The Agent serves the Management API and UI over HTTPS only, on
+`admin.host`:`admin.port` (default `0.0.0.0:2324`), with the pair in
+`/etc/kioskctl/tls/`. The Admin Token is still required on every `/api` route
+except `/api/health`.
+
+- **From the LAN:** use `https://KIOSK-IP:2324`. The certificate is
+  self-signed, so browsers warn. Pin it instead: the installer prints
+
+  ```text
+  TLS certificate SHA-256 fingerprint (pin this in your browser or client): AB:CD:…
+  ```
+
+  and the Agent prints the same fingerprint to its journal when it starts
+  (`journalctl -u kioskctl-agent | grep fingerprint`). Accept the certificate
+  only when the fingerprint your browser shows matches. You can also read it
+  with `sudo openssl x509 -noout -fingerprint -sha256 -in /etc/kioskctl/tls/server.crt`.
+  Plain-HTTP connections from the LAN are closed without a response; the Agent
+  never falls back to HTTP.
+- **On the Kiosk itself:** plain HTTP is served to loopback clients only, so
+  the kiosk Browser can show the UI at `http://127.0.0.1:2324` and local tools
+  can use `curl http://127.0.0.1:2324/...`. HTTPS also works on loopback.
+- **Missing or invalid TLS pair:** the Agent does not start. It exits with an
+  error that names the file and the problem (cannot be read, no PEM
+  certificate, no usable PEM private key, or a certificate and key that do not
+  belong together), for example:
+
+  ```text
+  Error: TLS certificate /etc/kioskctl/tls/server.crt cannot be read. The Agent serves the Management API over HTTPS only and does not start without a valid certificate and key
+  ```
+
+  Check `journalctl -u kioskctl-agent`, restore the pair, or move both files
+  aside and rerun the installer to generate a new self-signed pair.
+
 ### Install target
 
 The install target is fixed at `/opt/kioskctl`, because the systemd units
@@ -404,6 +441,8 @@ sudo kioskctl --config /etc/kioskctl/config.yaml check-config
 sudo kioskctl doctor
 systemctl status kioskctl-agent
 curl http://127.0.0.1:2324/api/health
+# from another machine (-k: the certificate is self-signed; pin its fingerprint)
+curl -k https://KIOSK-IP:2324/api/health
 ```
 
 Replace `CHANGE_ME` and restrict TCP 2324 to the administration network.
