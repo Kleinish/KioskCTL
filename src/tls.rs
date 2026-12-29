@@ -20,7 +20,7 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
-    sync::mpsc,
+    sync::{Semaphore, mpsc},
 };
 use tokio_rustls::{
     TlsAcceptor,
@@ -36,6 +36,9 @@ use tokio_rustls::{
 const TLS_HANDSHAKE: u8 = 0x16;
 /// A client must send its first bytes and finish the handshake within this time.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// At most this many connections wait for their first bytes or handshake at
+/// once; further connections wait in the kernel's accept queue.
+const MAX_PENDING_HANDSHAKES: usize = 128;
 
 /// The certificate and key the Agent serves, checked and ready to use.
 pub struct TlsMaterial {
@@ -184,23 +187,33 @@ impl ManagementListener {
         let local_addr = tcp.local_addr()?;
         let (tx, ready) = mpsc::channel(64);
         let acceptor = TlsAcceptor::from(tls);
+        let pending = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
         tokio::spawn(async move {
             loop {
-                let (stream, peer) = match tcp.accept().await {
-                    Ok(x) => x,
-                    Err(e) => {
-                        tracing::warn!("accept: {e}");
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                        continue;
-                    }
+                let Ok(permit) = pending.clone().acquire_owned().await else {
+                    return;
+                };
+                // Stop (and close the socket) once the listener is dropped.
+                let (stream, peer) = tokio::select! {
+                    _ = tx.closed() => return,
+                    accepted = tcp.accept() => match accepted {
+                        Ok(x) => x,
+                        Err(e) => {
+                            tracing::warn!("accept: {e}");
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            continue;
+                        }
+                    },
                 };
                 let tx = tx.clone();
                 let acceptor = acceptor.clone();
                 tokio::spawn(async move {
+                    let slot = permit;
                     match tokio::time::timeout(HANDSHAKE_TIMEOUT, classify(stream, peer, acceptor))
                         .await
                     {
                         Ok(Some(conn)) => {
+                            drop(slot);
                             let _ = tx.send((conn, peer)).await;
                         }
                         Ok(None) => {}
@@ -230,7 +243,7 @@ async fn classify(stream: TcpStream, peer: SocketAddr, tls: TlsAcceptor) -> Opti
     } else if plain_http_allowed(peer) {
         Some(Connection::LoopbackPlain(stream))
     } else {
-        tracing::warn!("{peer}: refused plain HTTP; the Management API is served over HTTPS only");
+        tracing::debug!("{peer}: refused plain HTTP; the Management API is served over HTTPS only");
         None
     }
 }

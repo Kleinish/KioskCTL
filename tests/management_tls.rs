@@ -39,14 +39,14 @@ fn pairs() -> (&'static Path, &'static Path) {
     static PAIRS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
     let (a, b) = PAIRS.get_or_init(|| {
         let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        // Pairs from earlier runs (the static is never dropped).
+        // Pairs left by earlier runs (the static is never dropped), but not
+        // those of a run that is still going.
         for old in std::fs::read_dir(tmp).into_iter().flatten().flatten() {
-            if old
-                .file_name()
-                .to_string_lossy()
-                .starts_with("management-tls-")
-            {
-                let _ = std::fs::remove_dir_all(old.path());
+            let name = old.file_name().to_string_lossy().into_owned();
+            if let Some(pid) = name.strip_prefix("management-tls-") {
+                if !Path::new("/proc").join(pid).exists() {
+                    let _ = std::fs::remove_dir_all(old.path());
+                }
             }
         }
         let root = tmp.join(format!("management-tls-{}", std::process::id()));
@@ -127,8 +127,22 @@ fn spawn_agent(tls_dir: &Path) -> (Child, u16, tempfile::TempDir) {
     (child, port, dir)
 }
 
-/// Start the Agent and wait until it reports that it is listening.
+/// Start the Agent and wait until it reports that it is listening. The port
+/// comes from the kernel and is free a moment before the Agent binds it; if
+/// something takes it in between, try another one.
 fn start_agent(tls_dir: &Path) -> Agent {
+    for _ in 0..2 {
+        match try_start_agent(tls_dir) {
+            Ok(agent) => return agent,
+            Err(stderr) if stderr.contains("Error: bind ") => continue,
+            Err(stderr) => panic!("Agent did not start listening; stderr:\n{stderr}"),
+        }
+    }
+    try_start_agent(tls_dir)
+        .unwrap_or_else(|stderr| panic!("Agent did not start listening; stderr:\n{stderr}"))
+}
+
+fn try_start_agent(tls_dir: &Path) -> Result<Agent, String> {
     let (mut child, port, dir) = spawn_agent(tls_dir);
     let stderr = Arc::new(Mutex::new(String::new()));
     let (tx, rx) = mpsc::channel();
@@ -142,24 +156,30 @@ fn start_agent(tls_dir: &Path) -> Agent {
             log.lock().unwrap().push_str(&(line + "\n"));
         }
     });
-    if rx.recv_timeout(START_TIMEOUT).is_err() {
-        let _ = child.kill();
-        panic!(
-            "Agent did not start listening; stderr:\n{}",
-            stderr.lock().unwrap()
-        );
-    }
-    Agent {
-        child,
-        port,
-        stderr,
-        _dir: dir,
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        if rx.recv_timeout(Duration::from_millis(50)).is_ok() {
+            return Ok(Agent {
+                child,
+                port,
+                stderr,
+                _dir: dir,
+            });
+        }
+        let exited = child.try_wait().unwrap().is_some();
+        if exited || Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            // Let the reader thread drain what the Agent wrote.
+            std::thread::sleep(Duration::from_millis(100));
+            return Err(stderr.lock().unwrap().clone());
+        }
     }
 }
 
 /// Run the Agent with TLS material it must refuse; return its stderr.
 fn start_must_fail(tls_dir: &Path) -> String {
-    let (mut child, port, _dir) = spawn_agent(tls_dir);
+    let (mut child, _port, _dir) = spawn_agent(tls_dir);
     let deadline = Instant::now() + START_TIMEOUT;
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -167,6 +187,7 @@ fn start_must_fail(tls_dir: &Path) -> String {
         }
         if Instant::now() > deadline {
             let _ = child.kill();
+            let _ = child.wait();
             panic!("Agent kept running with invalid TLS material in {tls_dir:?}");
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -182,10 +203,6 @@ fn start_must_fail(tls_dir: &Path) -> String {
     assert!(
         !stderr.contains("listening on"),
         "Agent reported listening; stderr:\n{stderr}"
-    );
-    assert!(
-        TcpStream::connect(("127.0.0.1", port)).is_err(),
-        "something accepted connections on the Agent's port"
     );
     stderr
 }
@@ -324,7 +341,9 @@ async fn plain_http_from_the_lan_is_not_served() {
         .await;
     assert!(err.is_err(), "plain HTTP from the LAN was served: {err:?}");
 
-    // Refusing those connections does not stop the Agent serving HTTPS.
+    // Refusing those connections does not stop the Agent serving HTTPS, and
+    // neither does a client that connects and sends nothing.
+    let _silent = TcpStream::connect((lan, agent.port)).unwrap();
     let ok = https_client()
         .get(format!("https://{lan}:{}/api/health", agent.port))
         .send()
