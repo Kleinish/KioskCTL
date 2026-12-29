@@ -93,6 +93,11 @@ _Avoid_: New install, first run
 Running the installer on a machine that already has a **Kiosk Account** or **Legacy Account**, with a changed binary, assets or units. A rerun with unchanged inputs is not an **Upgrade**.
 _Avoid_: Reinstall, update
 
+### Hardware
+
+**Driver**:
+A hardware-facing package for GPU acceleration or audio on the **Kiosk**, distinct from the required runtime packages.
+
 ### Management
 
 **Operator**:
