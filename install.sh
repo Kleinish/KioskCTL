@@ -537,13 +537,17 @@ backup_config() {
   done
   if [ -n "$newest" ] && same_content "$CONFIG" "$newest"; then
     echo "Config unchanged since the backup $newest; no new backup."
+    CONFIG_BACKUP=$newest
     return 0
   fi
   name="$CONFIG.backup-$STAMP" n=1
   while [ -e "$name" ] || [ -L "$name" ]; do name="$CONFIG.backup-$STAMP-$((n++))"; done
   cp -a "$CONFIG" "$name"
   echo "Backed up the config to $name"
+  CONFIG_BACKUP=$name
 }
+# The backup that holds the config as it was before this run, if any.
+CONFIG_BACKUP=""
 
 if $UNCHANGED; then
   echo "Unchanged rerun: the installed binary, web assets, session script and units match this bundle. Nothing was deployed or backed up, and no service needs a restart."
@@ -581,6 +585,31 @@ else
     chown -R root:kiosk "$CERT_DIR"
   else
     echo "Keeping the existing TLS pair in $CERT_DIR."
+    # An expired pair is still kept: replacing it would change a fingerprint
+    # the Operator may have pinned. Warn and carry on (#13). A certificate that
+    # cannot be read is reported after the restart, with the fingerprint.
+    if ! openssl x509 -noout -checkend 0 -in "$TLS_CERT" >/dev/null 2>&1 \
+       && tls_not_after=$(openssl x509 -noout -enddate -in "$TLS_CERT" 2>/dev/null); then
+      echo "Warning: the existing TLS certificate $TLS_CERT expired on ${tls_not_after#notAfter=}. It and $TLS_KEY are kept unchanged and the installer continues, but browsers and clients that check its dates may refuse it. To replace it, see \"Replacing an expired TLS certificate\" in docs/INSTALLATION.md." >&2
+    fi
+  fi
+
+  # Bring the config to this release's schema, for example a plain-HTTP
+  # schema-12 config to schema 13 (#13). admin.host, admin.port and the Admin
+  # Token keep their values. backup_config above kept the original. This
+  # binary already accepted the config before anything changed, so this
+  # normally fails only on a write error; the file is replaced atomically.
+  if ! migrated=$(/usr/local/bin/kioskctl --config "$CONFIG" migrate-config); then
+    $LEGACY_MIGRATION && abort_migration "migrating $CONFIG to the current schema failed." "$MIGRATION_STATE"
+    echo "Error: migrating $CONFIG to the current schema failed." >&2
+    echo "State: $CONFIG is unchanged. The new binary, web assets and session script are deployed; the systemd units are not updated and no service was restarted, so the running Agent is still the previous release. If it restarts before you recover, it runs this release, which serves the Management API over HTTPS only and still reads $CONFIG as it is." >&2
+    echo "Recover: fix the cause (see the error above), then rerun this installer. To return to the previous release instead, run scripts/rollback-0.6.sh with the snapshot you saved before this Upgrade." >&2
+    exit 1
+  fi
+  echo "$migrated"
+  # A Legacy Account migration has no rollback (docs/INSTALLATION.md).
+  if [[ $migrated == Migrated\ * && -n $CONFIG_BACKUP ]] && ! $LEGACY_MIGRATION; then
+    echo "Releases before this schema reject the migrated config. To roll back to one with scripts/rollback-0.6.sh, first restore its config: sudo cp -a $CONFIG_BACKUP $CONFIG"
   fi
 
   echo "Verifying config..."

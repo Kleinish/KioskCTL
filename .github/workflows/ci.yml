@@ -13,4 +13,5 @@ jobs:
       - run: cargo test --all-targets
       - run: bash tests/test_install_harness.sh
       - run: bash tests/test_maintenance_harness.sh
+      - run: bash tests/test_tls_migration_harness.sh
       - run: cargo build --release

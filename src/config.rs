@@ -7,7 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const CONFIG_VERSION: u64 = 12;
+/// Schema history: 12 is the plain-HTTP 0.6 schema; 13 adds `admin.tls`
+/// (#12) and marks a config migrated for the HTTPS-only Agent (#13).
+pub const CONFIG_VERSION: u64 = 13;
 
 pub fn default_config() -> Value {
     json!({
@@ -39,7 +41,20 @@ fn merge(base: &mut Value, overlay: Value) {
     }
 }
 
-pub fn migrate(mut raw: Value) -> Result<Value> {
+/// The effective config: `raw` brought to [`CONFIG_VERSION`], merged over the
+/// defaults and validated.
+pub fn migrate(raw: Value) -> Result<Value> {
+    let raw = upgrade(raw)?;
+    let mut out = default_config();
+    merge(&mut out, raw);
+    validate(&out)?;
+    Ok(out)
+}
+
+/// `raw` brought to [`CONFIG_VERSION`] as written: old keys are moved and new
+/// ones added, but settings it leaves out stay out, so their defaults keep
+/// applying. Not validated; see [`migrate`].
+fn upgrade(mut raw: Value) -> Result<Value> {
     let version = raw.get("version").and_then(Value::as_u64).unwrap_or(1);
     if version > CONFIG_VERSION {
         bail!("config version {version} is newer than supported version {CONFIG_VERSION}")
@@ -74,11 +89,18 @@ pub fn migrate(mut raw: Value) -> Result<Value> {
             ha.insert("discovery_prefix".into(), v);
         }
     }
+    if version <= 12 {
+        // 12 -> 13, plain HTTP -> HTTPS only (#13): `admin.host`, `admin.port`
+        // and the Admin Token keep their values. An empty `admin.tls` is
+        // written out, so the file shows that the generated pair is served.
+        if let Some(admin) = raw.get_mut("admin").and_then(Value::as_object_mut) {
+            admin
+                .entry("tls")
+                .or_insert_with(|| json!({"certificate": "", "key": ""}));
+        }
+    }
     raw["version"] = json!(CONFIG_VERSION);
-    let mut out = default_config();
-    merge(&mut out, raw);
-    validate(&out)?;
-    Ok(out)
+    Ok(raw)
 }
 
 pub fn validate(c: &Value) -> Result<()> {
@@ -195,8 +217,40 @@ pub fn load(path: &Path) -> Result<Value> {
     migrate(serde_yaml::from_str(&text).context("parse YAML")?)
 }
 
+/// The schema of a config file before and after [`migrate_file`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum FileMigration {
+    /// The file was already at [`CONFIG_VERSION`] and was not written.
+    Current,
+    /// The file was migrated from this schema and saved.
+    Migrated { from: u64 },
+}
+
+/// Bring the config file at `path` to [`CONFIG_VERSION`] and write it back
+/// in place (atomically, keeping its owner and mode). Only the migration is
+/// written: settings the file leaves out are not filled in with defaults.
+/// A file that is already current is not written. A file that does not
+/// exist, cannot be parsed, is newer than this release or whose effective
+/// config fails validation is an error and stays as it is.
+pub fn migrate_file(path: &Path) -> Result<FileMigration> {
+    let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let raw: Value = serde_yaml::from_str(&text).context("parse YAML")?;
+    let from = raw.get("version").and_then(Value::as_u64).unwrap_or(1);
+    migrate(raw.clone())?;
+    if from == CONFIG_VERSION {
+        return Ok(FileMigration::Current);
+    }
+    write_atomic(path, &upgrade(raw)?)?;
+    Ok(FileMigration::Migrated { from })
+}
+
+/// Save the effective config: `c` migrated, merged over the defaults and
+/// validated.
 pub fn save(path: &Path, c: &Value) -> Result<()> {
-    let valid = migrate(c.clone())?;
+    write_atomic(path, &migrate(c.clone())?)
+}
+
+fn write_atomic(path: &Path, valid: &Value) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?
     };
@@ -208,7 +262,7 @@ pub fn save(path: &Path, c: &Value) -> Result<()> {
         .truncate(true)
         .mode(0o600)
         .open(&tmp)?;
-    file.write_all(serde_yaml::to_string(&valid)?.as_bytes())?;
+    file.write_all(serde_yaml::to_string(valid)?.as_bytes())?;
     file.sync_all()?;
     if let Some(meta) = previous {
         fs::set_permissions(&tmp, fs::Permissions::from_mode(meta.mode() & 0o777))?;
@@ -251,7 +305,7 @@ mod tests {
     #[test]
     fn migrates_old() {
         let x = migrate(json!({"version":3,"mqtt":{"home_assistant_discovery":true}})).unwrap();
-        assert_eq!(x["version"], 12);
+        assert_eq!(x["version"], 13);
         assert_eq!(
             x.pointer("/plugins/homeassistant/enabled"),
             Some(&json!(true))

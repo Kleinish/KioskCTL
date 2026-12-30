@@ -43,6 +43,8 @@ struct Cli {
 enum Cmd {
     Serve,
     CheckConfig,
+    /// Rewrite the config file in the current schema (keeps a current file as it is).
+    MigrateConfig,
     PrintConfig,
     Doctor,
     RestartKiosk,
@@ -62,6 +64,20 @@ async fn main() -> Result<()> {
         Cmd::Serve => serve(cfg, cli.config, &cli.tls_dir).await,
         Cmd::CheckConfig => {
             println!("configuration is valid (schema {})", config::CONFIG_VERSION);
+            Ok(())
+        }
+        Cmd::MigrateConfig => {
+            let path = cli.config.display();
+            match config::migrate_file(&cli.config)? {
+                config::FileMigration::Current => println!(
+                    "{path} is already at schema {}; it was not changed",
+                    config::CONFIG_VERSION
+                ),
+                config::FileMigration::Migrated { from } => println!(
+                    "Migrated {path} from schema {from} to schema {}; admin.host, admin.port and the Admin Token are unchanged",
+                    config::CONFIG_VERSION
+                ),
+            }
             Ok(())
         }
         Cmd::PrintConfig => {

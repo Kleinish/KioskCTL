@@ -140,9 +140,10 @@ and application files stay root-owned. A configured profile or screensaver
 path must be a subdirectory of `/var/lib/kioskctl` (not `plugins/`) or of
 `/var/lib/kiosk`, reached without symlinks; any other path stops the install
 before anything is changed. The installer also stops, unchanged, if
-`kioskctl print-config` cannot read the config. The installer never rewrites
-an existing config; see [Rerunning and upgrading](#rerunning-and-upgrading)
-for when it makes a backup.
+`kioskctl print-config` cannot read the config. The installer rewrites an
+existing config only on an Upgrade or migration, to bring it to the current
+schema, and only after it has backed the config up; see
+[Rerunning and upgrading](#rerunning-and-upgrading).
 
 ### Rerunning and upgrading
 
@@ -159,10 +160,13 @@ the installed files:
   the rerun removes it and runs `systemctl daemon-reload` (see
   [Session](#session)).
 - **Upgrade:** any checksum differs. A missing config, TLS pair, profile or
-  screensaver directory is handled the same way. The installer redeploys the files and units, runs
-  `systemctl daemon-reload`, restarts the Agent, and restarts the Browser only
-  if it is running (`systemctl try-restart`), so the enabled/disabled choice
-  stays as it was.
+  screensaver directory is handled the same way. The installer redeploys the files and units,
+  migrates the config to the current schema if it is older (`kioskctl
+  migrate-config`, see
+  [Upgrading a plain-HTTP install to HTTPS](#upgrading-a-plain-http-install-to-https)),
+  validates it, runs `systemctl daemon-reload`, restarts the Agent, and
+  restarts the Browser only if it is running (`systemctl try-restart`), so the
+  enabled/disabled choice stays as it was.
 
 To be able to roll an Upgrade back, save a snapshot first; see
 [Rolling back an Upgrade](#rolling-back-an-upgrade).
@@ -295,7 +299,10 @@ files it checked are the files it restores. It exits non-zero with
 - a file in the snapshot is a symlink or is reached through one;
 - the saved `kioskctl` is not executable, `kioskctl --version` fails, or it
   rejects `/etc/kioskctl/config.yaml`. In that case restore the
-  `config.yaml.backup-<timestamp>` that matches the older release first.
+  `config.yaml.backup-<timestamp>` that matches the older release first. This
+  is always the case after an Upgrade that migrated the config to a newer
+  schema, for example from plain HTTP to HTTPS; see
+  [Rolling back to plain HTTP](#rolling-back-to-plain-http).
 
 Then it stops the KioskCTL units that are not inactive and checks that they
 are, copies the replaced deployment to `/opt/kioskctl.replaced-<timestamp>`
@@ -316,6 +323,107 @@ A rollback never touches `/etc/kioskctl` (config, TLS pair, backups),
 `/var/lib/kioskctl` or the accounts. It restores a deployment made by this
 installer only: a v0.5.2 install (the Python agent and the Legacy Account) cannot
 be restored with it.
+
+### Upgrading a plain-HTTP install to HTTPS
+
+Releases before the HTTPS-only Agent served the Management API and UI over
+plain HTTP. Their config is schema 12 (`version: 12`, and their
+`kioskctl check-config` prints `configuration is valid (schema 12)`). This
+release serves them over HTTPS only and uses schema 13.
+Upgrading such a Kiosk needs no new settings: the Agent keeps its
+`admin.host` and `admin.port`, and the Admin Token stays the same.
+
+1. From the new release's directory, save a rollback snapshot, then run its
+   installer:
+
+   ```bash
+   cd kioskctl-<new version>
+   sudo mkdir -p /var/backups
+   sudo scripts/rollback-0.6.sh --save /var/backups/kioskctl-before-https
+   sudo ./install.sh
+   ```
+
+2. The installer then does the following, in this order:
+   - It checks, with the new binary, that the config is valid. If it is not,
+     the installer stops with `Nothing was changed.`, and the plain-HTTP Kiosk
+     keeps running as it was.
+   - It backs up the config to `config.yaml.backup-<timestamp>` and prints the
+     name (`Backed up the config to …`).
+   - It keeps an existing pair in `/etc/kioskctl/tls`. 0.6 installers already
+     generated one, which the plain-HTTP Agent did not use. If there is no
+     pair, the installer generates a self-signed one. A pair from a 0.6
+     installer was made valid for 365 days. It is kept as it is even when it
+     has expired: the installer then warns and carries on with the Upgrade,
+     and does not replace the certificate or key itself, so a fingerprint you
+     pinned does not change without you knowing:
+
+     ```text
+     Warning: the existing TLS certificate /etc/kioskctl/tls/server.crt expired on Jan  1 00:00:00 2026 GMT. It and /etc/kioskctl/tls/server.key are kept unchanged and the installer continues, but browsers and clients that check its dates may refuse it. To replace it, see "Replacing an expired TLS certificate" in docs/INSTALLATION.md.
+     ```
+
+     To get a new pair, see
+     [Replacing an expired TLS certificate](#replacing-an-expired-tls-certificate).
+   - It migrates the config to schema 13 and prints:
+
+     ```text
+     Migrated /etc/kioskctl/config.yaml from schema 12 to schema 13; admin.host, admin.port and the Admin Token are unchanged
+     ```
+
+     The migrated file has `version: 13` and an empty `admin.tls`, so the
+     generated pair is used. Every value you set is kept, and settings the
+     file leaves out stay out, so their defaults keep applying. Comments and
+     the key order are not kept (keys are written in alphabetical order, as
+     when the Management UI saves the config), but the backup still has them. The file keeps its owner and
+     mode and is replaced atomically. The installer then prints the command
+     that restores the backup, which a rollback needs (see below):
+
+     ```text
+     Releases before this schema reject the migrated config. To roll back to one with scripts/rollback-0.6.sh, first restore its config: sudo cp -a /etc/kioskctl/config.yaml.backup-<timestamp> /etc/kioskctl/config.yaml
+     ```
+   - It checks the migrated config (`configuration is valid (schema 13)`),
+     restarts the Agent and prints the certificate fingerprint.
+
+3. Point your clients at `https://KIOSK-IP:<admin.port>` instead of
+   `http://…`, on the same port, and pin the fingerprint (see
+   [Management API and UI over HTTPS](#management-api-and-ui-over-https)). Use
+   the same Admin Token. The old `http://KIOSK-IP:<port>` URL now gets no
+   response from the LAN. The kiosk Browser still loads the UI over loopback.
+   If `browser.url` points at the Agent through a LAN address over `http://`,
+   change it to `http://127.0.0.1:<admin.port>`.
+
+The installer also migrates an older config during a
+[Legacy Account migration](#migrating-from-the-legacy-account), which has no
+rollback. `sudo kioskctl migrate-config` does the same migration by hand. It rewrites
+`/etc/kioskctl/config.yaml` only when the file's schema is older, and leaves a
+current file untouched (`… is already at schema 13; it was not changed`). A
+config it cannot migrate (invalid, or newer than the binary) stays as it is,
+and the command exits non-zero.
+
+#### Rolling back to plain HTTP
+
+A plain-HTTP release's binary accepts schema 12 at most. While the migrated
+config is in place, the rollback therefore stops before it changes anything:
+
+```text
+Error: the saved kioskctl rejects /etc/kioskctl/config.yaml. Restore the /etc/kioskctl/config.yaml.backup-<timestamp> that matches that release first, then rerun. Nothing was changed.
+```
+
+Put back the backup the Upgrade made, then roll back. The Upgrade printed the
+exact `sudo cp -a …` command; the backup is also the file named in its
+`Backed up the config to …` (or `Config unchanged since the backup …`) line:
+
+```bash
+sudo cp -a /etc/kioskctl/config.yaml.backup-<timestamp> /etc/kioskctl/config.yaml
+sudo scripts/rollback-0.6.sh /var/backups/kioskctl-before-https
+```
+
+The rollback restores the saved release's binary, web assets, session script and units,
+then starts the Agent (and the Browser, if it was running). The Agent serves
+plain HTTP again, on the same port and with the same Admin Token. Settings you
+changed after the Upgrade are not in the backup. The TLS pair stays in
+`/etc/kioskctl/tls`, where the rollback does not touch it, and the next
+Upgrade uses it again. To go back to HTTPS, rerun the new release's
+installer: it migrates the config again.
 
 ### Management API and UI over HTTPS
 
@@ -356,6 +464,45 @@ except `/api/health`.
   configured in `admin.tls` is checked the same way, and the Agent does not
   fall back to the generated pair when it fails; fix the files or empty both
   settings.
+
+#### Replacing an expired TLS certificate
+
+The installer never replaces an existing pair, even an expired one, because a
+new pair has a new fingerprint. When `/etc/kioskctl/tls/server.crt` has
+expired, an Upgrade or migration prints a warning (`Warning: the existing TLS
+certificate … expired on …`) and carries on; the Agent still starts and serves
+the expired certificate. To check the date yourself:
+
+```bash
+sudo openssl x509 -noout -enddate -in /etc/kioskctl/tls/server.crt
+```
+
+To replace the generated self-signed pair:
+
+1. Move both files aside (the installer only looks for `server.crt` and
+   `server.key`, so the old pair stays at hand):
+
+   ```bash
+   sudo mv /etc/kioskctl/tls/server.crt /etc/kioskctl/tls/server.crt.expired
+   sudo mv /etc/kioskctl/tls/server.key /etc/kioskctl/tls/server.key.expired
+   ```
+
+2. Rerun the installer from the release directory (`sudo ./install.sh`). It
+   generates a new self-signed pair (valid for 365 days), restarts the Agent
+   and prints the new fingerprint:
+
+   ```text
+   Generating a self-signed TLS pair in /etc/kioskctl/tls…
+   TLS certificate SHA-256 fingerprint (pin this in your browser or client): …
+   ```
+
+3. Pin the new fingerprint in your browsers and clients in place of the old
+   one. Once they work, delete the `.expired` files.
+
+To serve a certificate from a CA you already trust instead, set
+`admin.tls` (see [TLS certificate and key](CONFIGURATION.md#tls-certificate-and-key))
+and restart the Agent. The installer checks only the generated pair's dates,
+not a pair named in `admin.tls`.
 
 ### Install target
 
