@@ -583,6 +583,19 @@ else
     echo "Keeping the existing TLS pair in $CERT_DIR."
   fi
 
+  # Bring the config to this release's schema, for example a plain-HTTP
+  # schema-12 config to schema 13 (#13). admin.host, admin.port and the Admin
+  # Token keep their values. backup_config above kept the original, and this
+  # binary already accepted the config before anything changed, so only a
+  # write error can stop it here; the file is replaced atomically.
+  if ! /usr/local/bin/kioskctl --config "$CONFIG" migrate-config; then
+    $LEGACY_MIGRATION && abort_migration "migrating $CONFIG to the current schema failed." "$MIGRATION_STATE"
+    echo "Error: migrating $CONFIG to the current schema failed." >&2
+    echo "State: the new application files are deployed and $CONFIG is unchanged; the systemd units are not updated and no service was restarted." >&2
+    echo "Recover: fix the cause (see the error above), then rerun this installer." >&2
+    exit 1
+  fi
+
   echo "Verifying config..."
   /usr/local/bin/kioskctl --config "$CONFIG" check-config
 

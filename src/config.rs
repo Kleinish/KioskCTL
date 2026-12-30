@@ -7,7 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const CONFIG_VERSION: u64 = 12;
+/// Schema history: 12 is the plain-HTTP 0.6 schema; 13 adds `admin.tls`
+/// (#12) and marks a config migrated for the HTTPS-only Agent (#13).
+pub const CONFIG_VERSION: u64 = 13;
 
 pub fn default_config() -> Value {
     json!({
@@ -74,6 +76,9 @@ pub fn migrate(mut raw: Value) -> Result<Value> {
             ha.insert("discovery_prefix".into(), v);
         }
     }
+    // 12 -> 13 (plain HTTP -> HTTPS only): `admin.host`, `admin.port` and the
+    // Admin Token keep their values, and the merge below adds an empty
+    // `admin.tls`, so the Agent serves the installer's generated pair.
     raw["version"] = json!(CONFIG_VERSION);
     let mut out = default_config();
     merge(&mut out, raw);
@@ -195,6 +200,31 @@ pub fn load(path: &Path) -> Result<Value> {
     migrate(serde_yaml::from_str(&text).context("parse YAML")?)
 }
 
+/// The schema of a config file before and after [`migrate_file`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum FileMigration {
+    /// The file was already at [`CONFIG_VERSION`] and was not written.
+    Current,
+    /// The file was migrated from this schema and saved.
+    Migrated { from: u64 },
+}
+
+/// Bring the config file at `path` to [`CONFIG_VERSION`] and save it in
+/// place (atomically, keeping its owner and mode). A file that is already
+/// current is not written. A file that does not exist, cannot be parsed, is
+/// newer than this release or fails validation is an error and stays as it is.
+pub fn migrate_file(path: &Path) -> Result<FileMigration> {
+    let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let raw: Value = serde_yaml::from_str(&text).context("parse YAML")?;
+    let from = raw.get("version").and_then(Value::as_u64).unwrap_or(1);
+    let migrated = migrate(raw)?;
+    if from == CONFIG_VERSION {
+        return Ok(FileMigration::Current);
+    }
+    save(path, &migrated)?;
+    Ok(FileMigration::Migrated { from })
+}
+
 pub fn save(path: &Path, c: &Value) -> Result<()> {
     let valid = migrate(c.clone())?;
     if let Some(parent) = path.parent() {
@@ -251,7 +281,7 @@ mod tests {
     #[test]
     fn migrates_old() {
         let x = migrate(json!({"version":3,"mqtt":{"home_assistant_discovery":true}})).unwrap();
-        assert_eq!(x["version"], 12);
+        assert_eq!(x["version"], 13);
         assert_eq!(
             x.pointer("/plugins/homeassistant/enabled"),
             Some(&json!(true))

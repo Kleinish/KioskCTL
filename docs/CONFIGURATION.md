@@ -21,6 +21,8 @@ Secrets remain in the root-owned config. API responses reveal only whether a sec
 
 Use `kioskctl --config ./config.yaml check-config` to validate, or `print-config` for a redacted merged view.
 
+`version` is the config schema; this release uses 13. The Agent and `check-config` accept a file with an older schema and migrate it in memory. `kioskctl migrate-config` writes that migration back to the file, keeping its owner and mode. The installer runs it on every Upgrade, after it has backed up the config. A schema newer than the binary supports is rejected. Schema 13 is the HTTPS-only schema; a schema-12 config is from a plain-HTTP install (see [Upgrading a plain-HTTP install to HTTPS](INSTALLATION.md#upgrading-a-plain-http-install-to-https)).
+
 ## TLS certificate and key
 
 The Agent serves the Management API and UI over HTTPS only. By default it uses

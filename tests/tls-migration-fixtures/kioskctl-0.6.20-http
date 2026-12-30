@@ -1,0 +1,26 @@
+#!/bin/bash
+# Fixture: stands in for the plain-HTTP kioskctl 0.6.20 binary (schema 12) in
+# tests/test_tls_migration_harness.sh, for the commands install.sh 0.6.20 and
+# scripts/rollback-0.6.sh run. Like the real binary, check-config rejects a
+# config whose schema is newer than 12 with the same message; it has no
+# migrate-config. Calls are recorded in /calls like tests/install-harness/stub.sh.
+set -eu
+printf '%s\n' "kioskctl $*" >> /calls
+config=/etc/kioskctl/config.yaml
+if [[ ${1:-} == --version ]]; then echo 'kioskctl 0.6.20'; exit 0; fi
+if [[ ${1:-} == --config ]]; then config=$2; shift 2; fi
+version=1
+if [[ -f $config ]]; then
+  version=$(sed -n 's/^version: *\([0-9][0-9]*\) *$/\1/p' "$config")
+  version=${version:-1}
+fi
+if ((version > 12)); then
+  echo "Error: config version $version is newer than supported version 12" >&2
+  exit 1
+fi
+case ${1:-} in
+  check-config) echo 'configuration is valid (schema 12)' ;;
+  print-config) cat "$config" ;;
+  enable) printf 'enabled\n' > /etc/kioskctl/kiosk.enabled ;;
+  *) echo "error: unrecognized subcommand '${1:-}'" >&2; exit 2 ;;
+esac
