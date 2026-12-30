@@ -4,6 +4,10 @@
 //! made by the installer's own `openssl req` command, then talks to it over the
 //! network: HTTPS from a LAN address, plain HTTP from a LAN address, and plain
 //! HTTP over loopback as the kiosk Browser does.
+//!
+//! The Operator-supplied pair (#12) is configured in `admin.tls`; those tests
+//! always leave a valid generated pair in the TLS directory as well, so an
+//! Agent that fell back to it would be caught.
 
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -97,7 +101,24 @@ impl Drop for Agent {
     }
 }
 
-fn spawn_agent(tls_dir: &Path) -> (Child, u16, tempfile::TempDir) {
+/// `admin.tls` settings for the test config.
+fn operator_tls(cert: &Path, key: &Path) -> String {
+    format!(
+        "  tls:\n    certificate: {}\n    key: {}\n",
+        yaml_path(cert),
+        yaml_path(key)
+    )
+}
+
+/// A path as a single-quoted YAML scalar.
+fn yaml_path(p: &Path) -> String {
+    format!(
+        "'{}'",
+        p.to_str().expect("UTF-8 test path").replace('\'', "''")
+    )
+}
+
+fn spawn_agent(tls_dir: &Path, admin_tls: &str) -> (Child, u16, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
     let plugins = dir.path().join("plugins.d");
@@ -106,7 +127,7 @@ fn spawn_agent(tls_dir: &Path) -> (Child, u16, tempfile::TempDir) {
     std::fs::write(
         &config,
         format!(
-            "admin:\n  host: 0.0.0.0\n  port: {port}\n  auth:\n    enabled: true\n    token: {TOKEN}\nplugins:\n  directory: {}\n",
+            "admin:\n  host: 0.0.0.0\n  port: {port}\n  auth:\n    enabled: true\n    token: {TOKEN}\n{admin_tls}plugins:\n  directory: {}\n",
             plugins.display()
         ),
     )
@@ -131,19 +152,23 @@ fn spawn_agent(tls_dir: &Path) -> (Child, u16, tempfile::TempDir) {
 /// comes from the kernel and is free a moment before the Agent binds it; if
 /// something takes it in between, try another one.
 fn start_agent(tls_dir: &Path) -> Agent {
+    start_agent_with(tls_dir, "")
+}
+
+fn start_agent_with(tls_dir: &Path, admin_tls: &str) -> Agent {
     for _ in 0..2 {
-        match try_start_agent(tls_dir) {
+        match try_start_agent(tls_dir, admin_tls) {
             Ok(agent) => return agent,
             Err(stderr) if stderr.contains("Error: bind ") => continue,
             Err(stderr) => panic!("Agent did not start listening; stderr:\n{stderr}"),
         }
     }
-    try_start_agent(tls_dir)
+    try_start_agent(tls_dir, admin_tls)
         .unwrap_or_else(|stderr| panic!("Agent did not start listening; stderr:\n{stderr}"))
 }
 
-fn try_start_agent(tls_dir: &Path) -> Result<Agent, String> {
-    let (mut child, port, dir) = spawn_agent(tls_dir);
+fn try_start_agent(tls_dir: &Path, admin_tls: &str) -> Result<Agent, String> {
+    let (mut child, port, dir) = spawn_agent(tls_dir, admin_tls);
     let stderr = Arc::new(Mutex::new(String::new()));
     let (tx, rx) = mpsc::channel();
     let pipe = child.stderr.take().unwrap();
@@ -179,7 +204,12 @@ fn try_start_agent(tls_dir: &Path) -> Result<Agent, String> {
 
 /// Run the Agent with TLS material it must refuse; return its stderr.
 fn start_must_fail(tls_dir: &Path) -> String {
-    let (mut child, _port, _dir) = spawn_agent(tls_dir);
+    start_must_fail_with(tls_dir, "")
+}
+
+/// As `start_must_fail`, with `admin.tls` settings in the config.
+fn start_must_fail_with(tls_dir: &Path, admin_tls: &str) -> String {
+    let (mut child, _port, _dir) = spawn_agent(tls_dir, admin_tls);
     let deadline = Instant::now() + START_TIMEOUT;
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -491,4 +521,357 @@ fn startup_fails_with_a_clear_error_when_the_tls_pair_is_invalid() {
         &dir.path().join("server.key"),
         "cannot be used together",
     );
+}
+
+/// The DER of the first certificate in a PEM file, as the server presents it.
+fn first_cert_der(pem: &Path) -> Vec<u8> {
+    let out = Command::new("openssl")
+        .args(["x509", "-outform", "DER", "-in"])
+        .arg(pem)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    out.stdout
+}
+
+fn served_cert(response: &reqwest::Response) -> Vec<u8> {
+    response
+        .extensions()
+        .get::<reqwest::tls::TlsInfo>()
+        .and_then(|t| t.peer_certificate())
+        .expect("peer certificate")
+        .to_vec()
+}
+
+fn openssl(dir: &Path, args: &[&str]) {
+    let out = Command::new("openssl")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "openssl {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// An Operator's own CA: a root, an intermediate, and an ECDSA server
+/// certificate for this host's LAN address. Returns (root.crt, chain.pem,
+/// server.key) with chain.pem = server certificate + intermediate, the usual
+/// "full chain" file.
+fn operator_ca(dir: &Path, ip: IpAddr) -> (PathBuf, PathBuf, PathBuf) {
+    let ca_ext = "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n";
+    std::fs::write(dir.join("ca.ext"), ca_ext).unwrap();
+    std::fs::write(
+        dir.join("server.ext"),
+        format!(
+            "basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:{ip},DNS:kiosk.test\n"
+        ),
+    )
+    .unwrap();
+    openssl(
+        dir,
+        &[
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            "root.key",
+            "-out",
+            "root.crt",
+            "-days",
+            "2",
+            "-subj",
+            "/CN=Test Operator Root CA",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
+        ],
+    );
+    openssl(
+        dir,
+        &[
+            "req",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            "int.key",
+            "-out",
+            "int.csr",
+            "-subj",
+            "/CN=Test Operator Intermediate CA",
+        ],
+    );
+    openssl(
+        dir,
+        &[
+            "x509",
+            "-req",
+            "-in",
+            "int.csr",
+            "-CA",
+            "root.crt",
+            "-CAkey",
+            "root.key",
+            "-set_serial",
+            "2",
+            "-days",
+            "2",
+            "-extfile",
+            "ca.ext",
+            "-out",
+            "int.crt",
+        ],
+    );
+    openssl(
+        dir,
+        &[
+            "req",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-nodes",
+            "-keyout",
+            "kiosk.key",
+            "-out",
+            "kiosk.csr",
+            "-subj",
+            "/CN=kiosk.test",
+        ],
+    );
+    openssl(
+        dir,
+        &[
+            "x509",
+            "-req",
+            "-in",
+            "kiosk.csr",
+            "-CA",
+            "int.crt",
+            "-CAkey",
+            "int.key",
+            "-set_serial",
+            "3",
+            "-days",
+            "2",
+            "-extfile",
+            "server.ext",
+            "-out",
+            "kiosk.crt",
+        ],
+    );
+    let mut chain = std::fs::read(dir.join("kiosk.crt")).unwrap();
+    chain.extend(std::fs::read(dir.join("int.crt")).unwrap());
+    std::fs::write(dir.join("fullchain.pem"), chain).unwrap();
+    (
+        dir.join("root.crt"),
+        dir.join("fullchain.pem"),
+        dir.join("kiosk.key"),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_configured_pair_is_served_instead_of_the_generated_one() {
+    let (generated, operator) = pairs();
+    // The Operator's files, under their own names and outside the TLS directory.
+    let own = tempfile::tempdir().unwrap();
+    let (cert, key) = (
+        own.path().join("kiosk.example.pem"),
+        own.path().join("kiosk.example.key"),
+    );
+    std::fs::copy(operator.join("server.crt"), &cert).unwrap();
+    std::fs::copy(operator.join("server.key"), &key).unwrap();
+    let agent = start_agent_with(generated, &operator_tls(&cert, &key));
+    let base = format!("https://{}:{}", lan_ip(), agent.port);
+    let client = https_client();
+
+    let ok = client
+        .get(format!("{base}/api/plugins"))
+        .header("X-API-Key", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), 200);
+    let served = served_cert(&ok);
+    assert_eq!(
+        served,
+        first_cert_der(&cert),
+        "not the configured certificate"
+    );
+    assert_ne!(served, first_cert_der(&generated.join("server.crt")));
+    let expected = openssl_fingerprint(&cert);
+    assert_eq!(colon_hex(&Sha256::digest(&served)), expected);
+    let log = agent.stderr.lock().unwrap().clone();
+    assert!(
+        log.contains(&format!(
+            "certificate SHA-256 fingerprint {expected} ({})",
+            cert.display()
+        )),
+        "configured certificate and fingerprint not logged:\n{log}"
+    );
+
+    // The Admin Token is still required.
+    let missing = client
+        .get(format!("{base}/api/plugins"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 401);
+    // Loopback plain HTTP for the kiosk Browser is unchanged.
+    let ui = plain_client()
+        .get(format!("http://127.0.0.1:{}/", agent.port))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ui.status(), 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_certificate_from_the_operators_ca_verifies_with_only_that_ca_trusted() {
+    let (generated, _) = pairs();
+    let ip = lan_ip();
+    let ca = tempfile::tempdir().unwrap();
+    let (root, chain, key) = operator_ca(ca.path(), ip);
+    let agent = start_agent_with(generated, &operator_tls(&chain, &key));
+
+    // A client that trusts the Operator's root CA and nothing else, with full
+    // certificate and hostname verification. It needs the intermediate, so
+    // this also checks that the whole chain file is served.
+    let root = reqwest::Certificate::from_pem(&std::fs::read(&root).unwrap()).unwrap();
+    let verifying = reqwest::Client::builder()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(root)
+        .tls_info(true)
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let ok = verifying
+        .get(format!("https://{ip}:{}/api/plugins", agent.port))
+        .header("X-API-Key", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), 200);
+    assert_eq!(served_cert(&ok), first_cert_der(&chain));
+
+    // The same client refuses the generated self-signed pair.
+    let generated_agent = start_agent(generated);
+    let refused = verifying
+        .get(format!("https://{ip}:{}/api/health", generated_agent.port))
+        .send()
+        .await;
+    assert!(
+        refused.is_err(),
+        "self-signed pair was trusted: {refused:?}"
+    );
+}
+
+/// The error names the configured file and setting, says what is wrong, and
+/// says that the Agent neither serves HTTP nor uses the generated pair.
+fn assert_configured_error(stderr: &str, path: &Path, setting: &str, what: &str) {
+    assert!(
+        stderr.contains(&format!("{} ({setting})", path.display())) && stderr.contains(what),
+        "error does not name {path:?} ({setting}) and say {what:?}:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("HTTPS only")
+            && stderr.contains("does not fall back to the generated self-signed pair"),
+        "error does not say the Agent falls back to neither HTTP nor the generated pair:\n{stderr}"
+    );
+}
+
+#[test]
+fn startup_fails_without_fallback_when_the_configured_pair_is_unreadable() {
+    let (generated, operator) = pairs();
+    let (cert, key) = (operator.join("server.crt"), operator.join("server.key"));
+    let dir = tempfile::tempdir().unwrap();
+    let absent = dir.path().join("absent.pem");
+    let a_dir = dir.path().join("a-directory");
+    std::fs::create_dir(&a_dir).unwrap();
+
+    for bad in [&absent, &a_dir] {
+        let stderr = start_must_fail_with(generated, &operator_tls(bad, &key));
+        assert_configured_error(&stderr, bad, "admin.tls.certificate", "cannot be read");
+        let stderr = start_must_fail_with(generated, &operator_tls(&cert, bad));
+        assert_configured_error(&stderr, bad, "admin.tls.key", "cannot be read");
+    }
+}
+
+#[test]
+fn startup_fails_without_fallback_when_the_configured_pair_is_mismatched() {
+    let (generated, operator) = pairs();
+    let cert = operator.join("server.crt");
+    // The generated pair's key: valid, but not the configured certificate's.
+    let other_key = generated.join("server.key");
+    let stderr = start_must_fail_with(generated, &operator_tls(&cert, &other_key));
+    assert_configured_error(
+        &stderr,
+        &cert,
+        "admin.tls.certificate",
+        "cannot be used together",
+    );
+    assert!(
+        stderr.contains(&format!("{} (admin.tls.key)", other_key.display())),
+        "{stderr}"
+    );
+
+    // An ECDSA certificate from a CA with an RSA key.
+    let ca = tempfile::tempdir().unwrap();
+    let (_, chain, _) = operator_ca(ca.path(), lan_ip());
+    let stderr = start_must_fail_with(
+        generated,
+        &operator_tls(&chain, &operator.join("server.key")),
+    );
+    assert_configured_error(
+        &stderr,
+        &chain,
+        "admin.tls.certificate",
+        "cannot be used together",
+    );
+
+    // The files swapped, and a file that is not a certificate.
+    let key = operator.join("server.key");
+    let stderr = start_must_fail_with(generated, &operator_tls(&key, &cert));
+    assert_configured_error(
+        &stderr,
+        &key,
+        "admin.tls.certificate",
+        "contains no PEM certificate",
+    );
+    let junk = ca.path().join("junk.pem");
+    std::fs::write(&junk, "not a certificate\n").unwrap();
+    let stderr = start_must_fail_with(generated, &operator_tls(&cert, &junk));
+    assert_configured_error(&stderr, &junk, "admin.tls.key", "no usable PEM private key");
+}
+
+#[test]
+fn startup_fails_when_admin_tls_names_only_half_a_pair_or_a_relative_path() {
+    let (generated, operator) = pairs();
+    let cert = operator.join("server.crt");
+    for (admin_tls, says) in [
+        (
+            format!("  tls:\n    certificate: {}\n", yaml_path(&cert)),
+            "admin.tls.certificate is set but admin.tls.key is empty",
+        ),
+        (
+            format!(
+                "  tls:\n    key: {}\n",
+                yaml_path(&operator.join("server.key"))
+            ),
+            "admin.tls.key is set but admin.tls.certificate is empty",
+        ),
+        (
+            operator_tls(Path::new("server.crt"), &operator.join("server.key")),
+            "admin.tls.certificate must be an absolute path",
+        ),
+    ] {
+        let stderr = start_must_fail_with(generated, &admin_tls);
+        assert!(stderr.contains(says), "expected {says:?}:\n{stderr}");
+    }
 }
