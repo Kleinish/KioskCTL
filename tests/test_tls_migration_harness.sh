@@ -288,3 +288,18 @@ expect_output 'is not a valid kioskctl config. Nothing was changed.'
 diff -r --no-dereference "$work/before-rejected" "$root" || fail 'the refused Upgrade changed the Kiosk'
 if grep -E '^(systemctl|openssl|pacman|install|chown|usermod)' "$work/calls"; then fail 'the refused Upgrade changed something'; fi
 echo 'PASS a legacy config this release rejects stops the Upgrade before any change; the plain-HTTP Kiosk keeps running'
+
+# --- The migration cannot write the config ----------------------------------
+# A directory where the atomic write puts its temporary file makes the write
+# fail after the backup: the installer stops, says so, restarts nothing and
+# leaves the legacy config as it was.
+legacy_root write-fails
+mkdir "$root/etc/kioskctl/config.yaml.tmp"
+upgrade
+expect_status 1 'the Upgrade with an unwritable config'
+expect_output 'Error: migrating /etc/kioskctl/config.yaml to the current schema failed.'
+expect_output 'no service was restarted'
+cmp -s "$fixtures/config-0.6.20-http.yaml" "$root/etc/kioskctl/config.yaml" || fail 'the failed migration changed the config'
+if grep -E '^(agent|systemctl) ' "$work/calls"; then fail 'the failed migration touched a service'; fi
+[[ $(unit_state kioskctl-agent.service) == active ]] || fail 'the plain-HTTP Agent is no longer running'
+echo 'PASS a config the migration cannot write stops the Upgrade with the state and how to recover; the config and services are left as they were'

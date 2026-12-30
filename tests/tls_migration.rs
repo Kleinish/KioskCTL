@@ -437,3 +437,24 @@ fn migrate_config_leaves_a_config_it_cannot_migrate_unchanged() {
     );
     assert!(!missing.exists());
 }
+
+#[test]
+fn migrate_config_does_not_rewrite_a_config_already_at_the_current_schema() {
+    // The shipped config is current and has comments; rewriting it would
+    // drop them.
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.yaml");
+    let shipped =
+        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/config.yaml")).unwrap();
+    fs::write(&config, &shipped).unwrap();
+    let out = kioskctl(&config, &["migrate-config"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        format!(
+            "{} is already at schema 13; it was not changed\n",
+            config.display()
+        )
+    );
+    assert_eq!(fs::read(&config).unwrap(), shipped);
+}
