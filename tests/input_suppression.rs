@@ -697,6 +697,11 @@ async fn a_non_boolean_input_setting_is_rejected_and_nothing_is_written() {
     assert_eq!(std::fs::read_to_string(host.config_path()).unwrap(), before);
     assert_eq!(host.rules(), None);
     assert_eq!(host.calls(), "");
+    // Nor is it kept in the running config.
+    assert_eq!(
+        status(&agent).await["input_config"]["disable_touchpad_in_kiosk"],
+        false
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
