@@ -41,8 +41,9 @@ done
 # a host file: the [req] and [v3_ca] settings of upstream OpenSSL's default
 # openssl.cnf (which Arch ships as /etc/ssl/openssl.cnf, and Debian too),
 # which make the installer's `openssl req -x509` write a v3
-# certificate on a real Kiosk. With no config at all, OpenSSL before 3.2
-# writes a v1 certificate, which the Agent (rustls) refuses.
+# certificate on a real Kiosk. With no config at all, older OpenSSL releases
+# (such as the CI runner's) write a v1 certificate, which the Agent (rustls)
+# refuses.
 mounts+=(--ro-bind "$(type -P openssl)" /helpers/openssl)
 printf '#!/bin/bash\nprintf "%%s\\n" "openssl $*" >> /calls\nexec /helpers/openssl "$@"\n' > "$work/openssl"
 # systemctl: the stub, plus the config schema at the moment the Agent is
