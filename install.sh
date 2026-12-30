@@ -585,6 +585,13 @@ else
     chown -R root:kiosk "$CERT_DIR"
   else
     echo "Keeping the existing TLS pair in $CERT_DIR."
+    # An expired pair is still kept: replacing it would change a fingerprint
+    # the Operator may have pinned. Warn and carry on (#13). A certificate that
+    # cannot be read is reported after the restart, with the fingerprint.
+    if ! openssl x509 -noout -checkend 0 -in "$TLS_CERT" >/dev/null 2>&1 \
+       && tls_not_after=$(openssl x509 -noout -enddate -in "$TLS_CERT" 2>/dev/null); then
+      echo "Warning: the existing TLS certificate $TLS_CERT expired on ${tls_not_after#notAfter=}. It and $TLS_KEY are kept unchanged and the installer continues, but browsers and clients that check its dates may refuse it. To replace it, see \"Replacing an expired TLS certificate\" in docs/INSTALLATION.md." >&2
+    fi
   fi
 
   # Bring the config to this release's schema, for example a plain-HTTP

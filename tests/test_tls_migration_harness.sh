@@ -132,6 +132,8 @@ config_value() {  # KEY — a top-level or "  key:" value from the live config
   sed -n "s/^ *$1: *//p" "$root/etc/kioskctl/config.yaml" | head -n 1
 }
 fingerprint_of() { openssl x509 -noout -fingerprint -sha256 -in "$1" | sed 's/^[^=]*=//'; }
+expiry_warning='Warning: the existing TLS certificate /etc/kioskctl/tls/server.crt expired on'
+expiry_steps='Replacing an expired TLS certificate'
 
 # legacy_root NAME — a plain-HTTP 0.6.20 Kiosk with the Agent and Browser
 # running, and a rollback snapshot saved as docs/INSTALLATION.md says: with the
@@ -231,6 +233,9 @@ diff -r "$work/legacy-tls" "$root/etc/kioskctl/tls" || fail 'the Upgrade changed
 if grep -E '^openssl req' "$work/calls"; then fail 'the Upgrade generated a pair although one existed'; fi
 echo 'PASS an Upgrade of a plain-HTTP install backs up the config, migrates it to schema 13, validates it, then restarts the Agent'
 echo 'PASS an existing pair is kept byte for byte, and the installer prints its fingerprint'
+openssl x509 -noout -checkend 0 -in "$root/etc/kioskctl/tls/server.crt" > /dev/null || fail 'fixture: the 0.6.20 pair is not valid'
+if grep -i expir "$work/output"; then fail 'the Upgrade warned about the expiry of a valid certificate'; fi
+echo 'PASS a valid existing certificate gives no expiry warning; the pair is kept byte for byte'
 
 assert_https_agent
 [[ $(< "$work/served") == "$(fingerprint_of "$root/etc/kioskctl/tls/server.crt")" ]] || fail 'the Agent serves another certificate'
@@ -280,6 +285,60 @@ echo 'PASS an Upgrade of a plain-HTTP install without a pair generates one (root
 assert_https_agent
 [[ $(< "$work/served") == "$(fingerprint_of "$root/etc/kioskctl/tls/server.crt")" ]] || fail 'the Agent serves another certificate'
 echo 'PASS the upgraded Agent serves the generated certificate over HTTPS on the configured port with the same Admin Token'
+
+# --- Upgrade a legacy install whose pair has expired -------------------------
+# 0.6 installers made the pair valid for 365 days, and nothing checked it while
+# the Agent was plain HTTP. The Upgrade warns, points to the replacement steps
+# and carries on; it never replaces the pair itself, so a pinned fingerprint
+# does not change behind the Operator's back. The pair is made with `openssl
+# ca`, whose -startdate/-enddate every supported OpenSSL release accepts.
+expired="$work/expired-pair"
+mkdir -p "$expired/ca"
+: > "$expired/ca/index.txt"
+echo 01 > "$expired/ca/serial"
+printf '%s\n' '[ca]' 'default_ca = expired' '[expired]' "database = $expired/ca/index.txt" \
+  "new_certs_dir = $expired/ca" "serial = $expired/ca/serial" 'default_md = sha256' 'policy = any' \
+  'unique_subject = no' 'x509_extensions = v3_ca' '[any]' 'commonName = supplied' \
+  '[req]' 'distinguished_name = dn' '[dn]' '[v3_ca]' 'subjectKeyIdentifier = hash' \
+  'authorityKeyIdentifier = keyid:always,issuer' 'basicConstraints = critical,CA:true' > "$expired/ca.cnf"
+openssl req -new -newkey rsa:2048 -nodes -keyout "$expired/server.key" -subj /CN=kioskctl \
+  -out "$expired/server.csr" -config "$expired/ca.cnf" 2> /dev/null
+openssl ca -batch -config "$expired/ca.cnf" -selfsign -keyfile "$expired/server.key" -in "$expired/server.csr" \
+  -out "$expired/server.crt" -startdate 20250101000000Z -enddate 20260101000000Z -notext 2> /dev/null
+if openssl x509 -noout -checkend 0 -in "$expired/server.crt" > /dev/null; then fail 'fixture: the pair has not expired'; fi
+legacy_root expired-pair
+# Replace the contents only, so the 0.6.20 installer's owner and mode stay.
+cat "$expired/server.crt" > "$root/etc/kioskctl/tls/server.crt"
+cat "$expired/server.key" > "$root/etc/kioskctl/tls/server.key"
+cp -a "$root/etc/kioskctl/tls" "$work/expired-tls"
+upgrade
+assert_migrated_upgrade
+expect_output_order 'Keeping the existing TLS pair in /etc/kioskctl/tls.' \
+  "$expiry_warning Jan  1 00:00:00 2026 GMT" \
+  'Migrated /etc/kioskctl/config.yaml from schema 12 to schema 13' 'configuration is valid (schema 13)'
+expect_output 'and /etc/kioskctl/tls/server.key are kept unchanged'
+expect_output "see \"$expiry_steps\" in docs/INSTALLATION.md"
+grep -qF "### $expiry_steps" docs/INSTALLATION.md || fail "docs/INSTALLATION.md has no section \"$expiry_steps\""
+diff -r "$work/expired-tls" "$root/etc/kioskctl/tls" || fail 'the Upgrade changed the expired pair'
+if grep -E '^openssl req' "$work/calls"; then fail 'the Upgrade generated a pair although one existed'; fi
+echo 'PASS an expired existing certificate: the Upgrade warns, names the expiry date and the replacement steps, and carries on; the pair is kept byte for byte'
+assert_https_agent
+[[ $(< "$work/served") == "$(fingerprint_of "$expired/server.crt")" ]] || fail 'the Agent serves another certificate'
+echo 'PASS the upgraded Agent still serves the expired certificate on the configured port with the same Admin Token'
+
+# The documented replacement steps: move both files aside, rerun the installer.
+run /bin/mv /etc/kioskctl/tls/server.crt /etc/kioskctl/tls/server.crt.expired
+run /bin/mv /etc/kioskctl/tls/server.key /etc/kioskctl/tls/server.key.expired
+upgrade
+expect_status 0 'rerunning the installer after moving the expired pair aside'
+expect_output 'Generating a self-signed TLS pair in /etc/kioskctl/tls…'
+if grep -F "$expiry_warning" "$work/output"; then fail 'the new pair was reported as expired'; fi
+openssl x509 -noout -checkend 0 -in "$root/etc/kioskctl/tls/server.crt" > /dev/null || fail 'the new certificate is not valid'
+cmp -s "$expired/server.crt" "$root/etc/kioskctl/tls/server.crt.expired" && cmp -s "$expired/server.key" "$root/etc/kioskctl/tls/server.key.expired" \
+  || fail 'the moved-aside pair changed'
+grep -qx 'agent restart with 13' "$work/calls" || fail 'the Agent was not restarted with the new pair'
+expect_output "TLS certificate SHA-256 fingerprint (pin this in your browser or client): $(fingerprint_of "$root/etc/kioskctl/tls/server.crt")"
+echo 'PASS the documented replacement (move both files aside, rerun the installer) generates a valid pair, restarts the Agent and prints the new fingerprint'
 
 # --- A legacy config the new release rejects --------------------------------
 # 0.6.20 ignored admin.tls; this release validates it. The Upgrade stops

@@ -352,10 +352,17 @@ Upgrading such a Kiosk needs no new settings: the Agent keeps its
    - It keeps an existing pair in `/etc/kioskctl/tls`. 0.6 installers already
      generated one, which the plain-HTTP Agent did not use. If there is no
      pair, the installer generates a self-signed one. A pair from a 0.6
-     installer was made valid for 365 days and is kept as it is, even when it
-     has expired; check it with
-     `sudo openssl x509 -noout -enddate -in /etc/kioskctl/tls/server.crt`. To
-     get a new one, move both files aside and rerun the installer.
+     installer was made valid for 365 days. It is kept as it is even when it
+     has expired: the installer then warns and carries on with the Upgrade,
+     and does not replace the certificate or key itself, so a fingerprint you
+     pinned does not change without you knowing:
+
+     ```text
+     Warning: the existing TLS certificate /etc/kioskctl/tls/server.crt expired on Jan  1 00:00:00 2026 GMT. It and /etc/kioskctl/tls/server.key are kept unchanged and the installer continues, but browsers and clients that check its dates may refuse it. To replace it, see "Replacing an expired TLS certificate" in docs/INSTALLATION.md.
+     ```
+
+     To get a new pair, see
+     [Replacing an expired TLS certificate](#replacing-an-expired-tls-certificate).
    - It migrates the config to schema 13 and prints:
 
      ```text
@@ -457,6 +464,45 @@ except `/api/health`.
   configured in `admin.tls` is checked the same way, and the Agent does not
   fall back to the generated pair when it fails; fix the files or empty both
   settings.
+
+#### Replacing an expired TLS certificate
+
+The installer never replaces an existing pair, even an expired one, because a
+new pair has a new fingerprint. When `/etc/kioskctl/tls/server.crt` has
+expired, an Upgrade or migration prints a warning (`Warning: the existing TLS
+certificate … expired on …`) and carries on; the Agent still starts and serves
+the expired certificate. To check the date yourself:
+
+```bash
+sudo openssl x509 -noout -enddate -in /etc/kioskctl/tls/server.crt
+```
+
+To replace the generated self-signed pair:
+
+1. Move both files aside (the installer only looks for `server.crt` and
+   `server.key`, so the old pair stays at hand):
+
+   ```bash
+   sudo mv /etc/kioskctl/tls/server.crt /etc/kioskctl/tls/server.crt.expired
+   sudo mv /etc/kioskctl/tls/server.key /etc/kioskctl/tls/server.key.expired
+   ```
+
+2. Rerun the installer from the release directory (`sudo ./install.sh`). It
+   generates a new self-signed pair (valid for 365 days), restarts the Agent
+   and prints the new fingerprint:
+
+   ```text
+   Generating a self-signed TLS pair in /etc/kioskctl/tls…
+   TLS certificate SHA-256 fingerprint (pin this in your browser or client): …
+   ```
+
+3. Pin the new fingerprint in your browsers and clients in place of the old
+   one. Once they work, delete the `.expired` files.
+
+To serve a certificate from a CA you already trust instead, set
+`admin.tls` (see [TLS certificate and key](CONFIGURATION.md#tls-certificate-and-key))
+and restart the Agent. The installer checks only the generated pair's dates,
+not a pair named in `admin.tls`.
 
 ### Install target
 
