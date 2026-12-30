@@ -14,7 +14,7 @@ pub fn default_config() -> Value {
       "version": CONFIG_VERSION, "device":{"name":"kiosk"},
       "browser":{"url":"https://example.com","provider":"auto","executable":"auto","user_data_dir":"auto","incognito":false,"devtools_port":9222,"extra_args":[],"pages":[],"zoom":1.0,"color_scheme":"auto","touch_ui":{"pull_to_refresh":true,"pull_threshold_px":110,"edge_drawer":false,"onscreen_keyboard":false},"prompts":{"password_manager":false,"notifications":"block","translate":false,"autofill":false}},
       "launcher":{"command":"","args":[],"working_directory":"","environment":{}},
-      "admin":{"host":"0.0.0.0","port":2324,"auth":{"enabled":true,"token":"CHANGE_ME"}},
+      "admin":{"host":"0.0.0.0","port":2324,"auth":{"enabled":true,"token":"CHANGE_ME"},"tls":{"certificate":"","key":""}},
       "system":{"kiosk_user":"kiosk","session_service":"kioskctl-browser.service","tty":"tty1","runtime_dir":"auto","wayland_display":"auto","allow_power_actions":true,"enabled_marker":"/etc/kioskctl/kiosk.enabled"},
       "display":{"output":"auto","mode":"preferred","refresh_hz":"auto","scale":1.0,"transform":"normal","settle_timeout":12.0,"settle_delay":1.0,"reinitialize_on_start":true,"brightness_backend":"auto"},
       "input":{"rotate_touch_with_display":true,"ignore_touch_mouse_emulation":true,"disable_touchpad_in_kiosk":false},
@@ -129,6 +129,7 @@ pub fn validate(c: &Value) -> Result<()> {
     if !command.is_empty() && !Path::new(command).is_absolute() {
         bail!("launcher.command must be an absolute path, or empty to use Chromium")
     }
+    operator_tls_pair(c)?;
     if !c
         .pointer("/launcher/args")
         .map(Value::is_array)
@@ -144,6 +145,46 @@ pub fn validate(c: &Value) -> Result<()> {
         bail!("launcher.environment must be a mapping")
     }
     Ok(())
+}
+
+/// The certificate and key the Operator configured in `admin.tls`, or `None`
+/// when both are empty and the Agent uses the installer's generated pair.
+/// Setting only one of the two, a non-string value or a relative path is an
+/// error: the Agent never guesses the other half of a pair.
+pub fn operator_tls_pair(c: &Value) -> Result<Option<(PathBuf, PathBuf)>> {
+    let path_at = |key: &str| -> Result<String> {
+        match c.pointer(&format!("/admin/tls/{key}")) {
+            None | Some(Value::Null) => Ok(String::new()),
+            Some(Value::String(s)) => Ok(s.clone()),
+            Some(_) => {
+                bail!("admin.tls.{key} must be a file path, or empty to use the generated pair")
+            }
+        }
+    };
+    if !c
+        .pointer("/admin/tls")
+        .map(|v| v.is_object() || v.is_null())
+        .unwrap_or(true)
+    {
+        bail!("admin.tls must be a mapping with certificate and key")
+    }
+    let (cert, key) = (path_at("certificate")?, path_at("key")?);
+    match (cert.is_empty(), key.is_empty()) {
+        (true, true) => return Ok(None),
+        (false, true) => bail!(
+            "admin.tls.certificate is set but admin.tls.key is empty. Set both to use your own certificate and key, or leave both empty to use the generated pair"
+        ),
+        (true, false) => bail!(
+            "admin.tls.key is set but admin.tls.certificate is empty. Set both to use your own certificate and key, or leave both empty to use the generated pair"
+        ),
+        (false, false) => {}
+    }
+    for (name, p) in [("certificate", &cert), ("key", &key)] {
+        if !Path::new(p).is_absolute() {
+            bail!("admin.tls.{name} must be an absolute path (got {p:?})")
+        }
+    }
+    Ok(Some((PathBuf::from(cert), PathBuf::from(key))))
 }
 
 pub fn load(path: &Path) -> Result<Value> {
@@ -219,6 +260,46 @@ mod tests {
     #[test]
     fn rejects_future() {
         assert!(migrate(json!({"version":99})).is_err());
+    }
+    #[test]
+    fn the_generated_tls_pair_is_the_default() {
+        assert_eq!(operator_tls_pair(&default_config()).unwrap(), None);
+        let old = migrate(json!({"admin":{"port":2324}})).unwrap();
+        assert_eq!(old.pointer("/admin/tls/certificate"), Some(&json!("")));
+        assert_eq!(operator_tls_pair(&old).unwrap(), None);
+    }
+    #[test]
+    fn an_operator_tls_pair_is_read_from_admin_tls() {
+        let c = migrate(json!({"admin":{"tls":{"certificate":"/etc/ssl/kiosk.pem","key":"/etc/ssl/kiosk.key"}}})).unwrap();
+        assert_eq!(
+            operator_tls_pair(&c).unwrap(),
+            Some(("/etc/ssl/kiosk.pem".into(), "/etc/ssl/kiosk.key".into()))
+        );
+    }
+    #[test]
+    fn rejects_half_relative_or_non_string_tls_settings() {
+        for (tls, says) in [
+            (json!({"certificate":"/a.pem"}), "admin.tls.key is empty"),
+            (json!({"key":"/a.key"}), "admin.tls.certificate is empty"),
+            (
+                json!({"certificate":"a.pem","key":"/a.key"}),
+                "admin.tls.certificate must be an absolute path",
+            ),
+            (
+                json!({"certificate":"/a.pem","key":"a.key"}),
+                "admin.tls.key must be an absolute path",
+            ),
+            (
+                json!({"certificate":7,"key":"/a.key"}),
+                "admin.tls.certificate must be a file path",
+            ),
+            (json!("/a.pem"), "admin.tls must be a mapping"),
+        ] {
+            let err = migrate(json!({"admin":{"tls":tls}}))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(says), "{tls}: {err}");
+        }
     }
     #[test]
     fn rejects_relative_launcher() {

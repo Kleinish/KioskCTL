@@ -50,40 +50,58 @@ pub struct TlsMaterial {
 
 const NO_FALLBACK: &str = "The Agent serves the Management API over HTTPS only and does not start without a valid certificate and key";
 
-/// Read and check the certificate and key. Every failure names the file and
-/// what is wrong with it.
-pub fn load(cert_path: &Path, key_path: &Path) -> Result<TlsMaterial> {
-    let cert_pem = std::fs::read(cert_path).with_context(|| {
-        format!(
-            "TLS certificate {} cannot be read. {NO_FALLBACK}",
-            cert_path.display()
-        )
-    })?;
-    let key_pem = std::fs::read(key_path).with_context(|| {
-        format!(
-            "TLS key {} cannot be read. {NO_FALLBACK}",
-            key_path.display()
-        )
-    })?;
+/// Where the pair the Agent loads comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairSource {
+    /// The installer's self-signed pair (`server.crt`, `server.key`), used
+    /// when `admin.tls` is empty.
+    Generated,
+    /// The Operator's own pair, from `admin.tls.certificate` and `admin.tls.key`.
+    Configured,
+}
+
+impl PairSource {
+    fn cert(self, path: &Path) -> String {
+        match self {
+            PairSource::Generated => format!("TLS certificate {}", path.display()),
+            PairSource::Configured => {
+                format!("TLS certificate {} (admin.tls.certificate)", path.display())
+            }
+        }
+    }
+    fn key(self, path: &Path) -> String {
+        match self {
+            PairSource::Generated => format!("TLS key {}", path.display()),
+            PairSource::Configured => format!("TLS key {} (admin.tls.key)", path.display()),
+        }
+    }
+    fn no_fallback(self) -> String {
+        match self {
+            PairSource::Generated => NO_FALLBACK.to_owned(),
+            PairSource::Configured => {
+                format!("{NO_FALLBACK}; it does not fall back to the generated self-signed pair")
+            }
+        }
+    }
+}
+
+/// Read and check the certificate and key. Every failure names the file, the
+/// setting it came from and what is wrong with it.
+pub fn load(cert_path: &Path, key_path: &Path, source: PairSource) -> Result<TlsMaterial> {
+    let (cert_name, key_name) = (source.cert(cert_path), source.key(key_path));
+    let no_fallback = source.no_fallback();
+    let cert_pem = std::fs::read(cert_path)
+        .with_context(|| format!("{cert_name} cannot be read. {no_fallback}"))?;
+    let key_pem = std::fs::read(key_path)
+        .with_context(|| format!("{key_name} cannot be read. {no_fallback}"))?;
     let certs = CertificateDer::pem_slice_iter(&cert_pem)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| {
-            anyhow!(
-                "TLS certificate {} is not valid PEM: {e}. {NO_FALLBACK}",
-                cert_path.display()
-            )
-        })?;
+        .map_err(|e| anyhow!("{cert_name} is not valid PEM: {e}. {no_fallback}"))?;
     if certs.is_empty() {
-        bail!(
-            "TLS certificate {} contains no PEM certificate. {NO_FALLBACK}",
-            cert_path.display()
-        );
+        bail!("{cert_name} contains no PEM certificate. {no_fallback}");
     }
     let key = PrivateKeyDer::from_pem_slice(&key_pem).map_err(|e| {
-        anyhow!(
-            "TLS key {} contains no usable PEM private key: {e}. {NO_FALLBACK}",
-            key_path.display()
-        )
+        anyhow!("{key_name} contains no usable PEM private key: {e}. {no_fallback}")
     })?;
     let fingerprint = fingerprint(&certs[0]);
     // ring is the provider reqwest already builds in; aws-lc-rs would add a
@@ -98,9 +116,8 @@ pub fn load(cert_path: &Path, key_path: &Path) -> Result<TlsMaterial> {
         .with_single_cert(certs, key)
         .map_err(|e| {
             anyhow!(
-                "TLS certificate {} and key {} cannot be used together: {e}. {NO_FALLBACK}",
-                cert_path.display(),
-                key_path.display()
+                "{cert_name} and {} cannot be used together: {e}. {no_fallback}",
+                key_name.trim_start_matches("TLS ")
             )
         })?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];

@@ -35,6 +35,12 @@ admin:
   auth:
     enabled: true
     token: CHANGE_ME
+  # Leave both empty to use the installer's self-signed pair in
+  # /etc/kioskctl/tls. Set both to absolute paths of your own PEM certificate
+  # (chain) and key; see docs/CONFIGURATION.md.
+  tls:
+    certificate: ''
+    key: ''
 system:
   kiosk_user: kiosk
   session_service: kioskctl-browser.service

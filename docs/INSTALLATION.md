@@ -321,7 +321,9 @@ be restored with it.
 
 The Agent serves the Management API and UI over HTTPS only, on
 `admin.host`:`admin.port` (default `0.0.0.0:2324`), with the pair in
-`/etc/kioskctl/tls/`. The Admin Token is still required on every `/api` route
+`/etc/kioskctl/tls/`, or your own certificate and key when `admin.tls` is set
+(see [TLS certificate and key](CONFIGURATION.md#tls-certificate-and-key)). The
+fingerprint steps below are for the generated self-signed pair. The Admin Token is still required on every `/api` route
 except `/api/health`.
 
 - **From the LAN:** use `https://KIOSK-IP:2324`. The certificate is
@@ -350,7 +352,10 @@ except `/api/health`.
   ```
 
   Check `journalctl -u kioskctl-agent`, restore the pair, or move both files
-  aside and rerun the installer to generate a new self-signed pair.
+  aside and rerun the installer to generate a new self-signed pair. A pair
+  configured in `admin.tls` is checked the same way, and the Agent does not
+  fall back to the generated pair when it fails; fix the files or empty both
+  settings.
 
 ### Install target
 

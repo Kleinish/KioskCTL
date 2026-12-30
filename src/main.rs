@@ -27,7 +27,8 @@ struct Cli {
         default_value = "/etc/kioskctl/config.yaml"
     )]
     config: PathBuf,
-    /// Directory holding the Agent's TLS pair (`server.crt`, `server.key`).
+    /// Directory holding the generated TLS pair (`server.crt`, `server.key`),
+    /// used when `admin.tls` in the config is empty.
     #[arg(
         long,
         env = "KIOSKCTL_TLS_DIR",
@@ -154,8 +155,18 @@ async fn restore_display_config(c: &Value) {
 
 async fn serve(cfg: Value, path: PathBuf, tls_dir: &Path) -> Result<()> {
     // Check the TLS pair before anything else: the Agent never serves the
-    // Management API over plain HTTP to the LAN.
-    let tls = tls::load(&tls_dir.join("server.crt"), &tls_dir.join("server.key"))?;
+    // Management API over plain HTTP to the LAN. A configured pair replaces
+    // the generated one; if it is unusable the Agent stops rather than fall
+    // back to the generated pair.
+    let (cert, key, source) = match config::operator_tls_pair(&cfg)? {
+        Some((cert, key)) => (cert, key, tls::PairSource::Configured),
+        None => (
+            tls_dir.join("server.crt"),
+            tls_dir.join("server.key"),
+            tls::PairSource::Generated,
+        ),
+    };
+    let tls = tls::load(&cert, &key, source)?;
     let host = cfg
         .pointer("/admin/host")
         .and_then(Value::as_str)
@@ -219,8 +230,9 @@ async fn serve(cfg: Value, path: PathBuf, tls_dir: &Path) -> Result<()> {
     // Printed, not logged: the default log filter hides info, and the
     // Operator needs the fingerprint in the journal to pin the certificate.
     eprintln!(
-        "kioskctl {VERSION} listening on https://{bind} (plain HTTP from loopback only); certificate SHA-256 fingerprint {}",
-        tls.fingerprint
+        "kioskctl {VERSION} listening on https://{bind} (plain HTTP from loopback only); certificate SHA-256 fingerprint {} ({})",
+        tls.fingerprint,
+        cert.display()
     );
     axum::serve(listener, app).await?;
     Ok(())
