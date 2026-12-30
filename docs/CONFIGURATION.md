@@ -45,8 +45,9 @@ admin:
 | `admin.tls.certificate` | `""` | Absolute path of a PEM certificate file. The first certificate is the server's; any that follow (intermediates) are sent with it, so a "full chain" file works. Empty: use the generated pair. |
 | `admin.tls.key` | `""` | Absolute path of the PEM private key for that certificate. Empty: use the generated pair. |
 
-- Set **both** or **neither**. Setting only one, a relative path, or a
-  non-string value makes the config invalid: `check-config` and the Agent
+- Set **both** or **neither** (empty or `null` both count as not set).
+  Setting only one, a relative path, a non-string value, or `admin.tls` to
+  something other than a mapping makes the config invalid: `check-config` and the Agent
   report it, for example
   `Error: admin.tls.certificate is set but admin.tls.key is empty. Set both to use your own certificate and key, or leave both empty to use the generated pair`.
 - The Agent reads the pair once, at startup, so restart it after changing the

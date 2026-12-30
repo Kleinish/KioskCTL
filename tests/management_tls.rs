@@ -104,9 +104,17 @@ impl Drop for Agent {
 /// `admin.tls` settings for the test config.
 fn operator_tls(cert: &Path, key: &Path) -> String {
     format!(
-        "  tls:\n    certificate: '{}'\n    key: '{}'\n",
-        cert.display(),
-        key.display()
+        "  tls:\n    certificate: {}\n    key: {}\n",
+        yaml_path(cert),
+        yaml_path(key)
+    )
+}
+
+/// A path as a single-quoted YAML scalar.
+fn yaml_path(p: &Path) -> String {
+    format!(
+        "'{}'",
+        p.to_str().expect("UTF-8 test path").replace('\'', "''")
     )
 }
 
@@ -848,13 +856,13 @@ fn startup_fails_when_admin_tls_names_only_half_a_pair_or_a_relative_path() {
     let cert = operator.join("server.crt");
     for (admin_tls, says) in [
         (
-            format!("  tls:\n    certificate: '{}'\n", cert.display()),
+            format!("  tls:\n    certificate: {}\n", yaml_path(&cert)),
             "admin.tls.certificate is set but admin.tls.key is empty",
         ),
         (
             format!(
-                "  tls:\n    key: '{}'\n",
-                operator.join("server.key").display()
+                "  tls:\n    key: {}\n",
+                yaml_path(&operator.join("server.key"))
             ),
             "admin.tls.key is set but admin.tls.certificate is empty",
         ),

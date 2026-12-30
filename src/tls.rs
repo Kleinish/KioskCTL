@@ -61,26 +61,12 @@ pub enum PairSource {
 }
 
 impl PairSource {
-    fn cert(self, path: &Path) -> String {
+    /// A file as error messages name it: the path, and for a configured pair
+    /// the setting it came from, e.g. `/x.pem (admin.tls.certificate)`.
+    fn describe(self, path: &Path, setting: &str) -> String {
         match self {
-            PairSource::Generated => format!("TLS certificate {}", path.display()),
-            PairSource::Configured => {
-                format!("TLS certificate {} (admin.tls.certificate)", path.display())
-            }
-        }
-    }
-    fn key(self, path: &Path) -> String {
-        match self {
-            PairSource::Generated => format!("TLS key {}", path.display()),
-            PairSource::Configured => format!("TLS key {} (admin.tls.key)", path.display()),
-        }
-    }
-    fn no_fallback(self) -> String {
-        match self {
-            PairSource::Generated => NO_FALLBACK.to_owned(),
-            PairSource::Configured => {
-                format!("{NO_FALLBACK}; it does not fall back to the generated self-signed pair")
-            }
+            PairSource::Generated => path.display().to_string(),
+            PairSource::Configured => format!("{} (admin.tls.{setting})", path.display()),
         }
     }
 }
@@ -88,8 +74,18 @@ impl PairSource {
 /// Read and check the certificate and key. Every failure names the file, the
 /// setting it came from and what is wrong with it.
 pub fn load(cert_path: &Path, key_path: &Path, source: PairSource) -> Result<TlsMaterial> {
-    let (cert_name, key_name) = (source.cert(cert_path), source.key(key_path));
-    let no_fallback = source.no_fallback();
+    let cert_name = format!(
+        "TLS certificate {}",
+        source.describe(cert_path, "certificate")
+    );
+    let key_file = source.describe(key_path, "key");
+    let key_name = format!("TLS key {key_file}");
+    let no_fallback = match source {
+        PairSource::Generated => NO_FALLBACK.to_owned(),
+        PairSource::Configured => {
+            format!("{NO_FALLBACK}; it does not fall back to the generated self-signed pair")
+        }
+    };
     let cert_pem = std::fs::read(cert_path)
         .with_context(|| format!("{cert_name} cannot be read. {no_fallback}"))?;
     let key_pem = std::fs::read(key_path)
@@ -115,10 +111,7 @@ pub fn load(cert_path: &Path, key_path: &Path, source: PairSource) -> Result<Tls
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| {
-            anyhow!(
-                "{cert_name} and {} cannot be used together: {e}. {no_fallback}",
-                key_name.trim_start_matches("TLS ")
-            )
+            anyhow!("{cert_name} and key {key_file} cannot be used together: {e}. {no_fallback}")
         })?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(TlsMaterial {
