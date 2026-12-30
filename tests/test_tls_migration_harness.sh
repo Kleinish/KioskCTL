@@ -198,8 +198,9 @@ assert_migrated_upgrade() {
   backups=("$root"/etc/kioskctl/config.yaml.backup-*)
   [[ ${#backups[@]} == 1 ]] || fail "expected one config backup, found ${#backups[@]}"
   cmp -s "$fixtures/config-0.6.20-http.yaml" "${backups[0]}" || fail 'the backup is not the legacy config'
-  expect_output_order "Backed up the config to /etc/kioskctl/config.yaml.backup-" \
+  expect_output_order "Backed up the config to ${backups[0]#"$root"}" \
     "Migrated /etc/kioskctl/config.yaml from schema 12 to schema 13" \
+    "first restore its config: sudo cp -a ${backups[0]#"$root"} /etc/kioskctl/config.yaml" \
     "Verifying config..." "configuration is valid (schema 13)"
   grep -qx 'agent restart with 13' "$work/calls" || fail 'the Agent was not restarted on the migrated config'
   if grep -E '^agent .* with 12$' "$work/calls"; then fail 'the Agent was (re)started on the schema-12 config'; fi
@@ -238,7 +239,7 @@ if grep -E '^systemctl' "$work/calls"; then fail 'the refused rollback touched a
 echo 'PASS rollback with the migrated config still in place stops before any change and names the config backup'
 
 backup=("$root"/etc/kioskctl/config.yaml.backup-*)
-run /bin/cp -a "${backup[0]#"$root"}" /etc/kioskctl/config.yaml
+run /bin/cp -a "${backup[0]#"$root"}" /etc/kioskctl/config.yaml  # the command the Upgrade printed
 expect_status 0 'restoring the config backup'
 run /src/scripts/rollback-0.6.sh /var/backups/kioskctl-0.6.20
 expect_status 0 'rollback after restoring the config backup'
@@ -279,7 +280,7 @@ echo 'PASS the upgraded Agent serves the generated certificate over HTTPS on the
 legacy_root rejected
 sed -i "s/^    token: $legacy_token\$/&\n  tls: yes/" "$root/etc/kioskctl/config.yaml"
 grep -qx '  tls: yes' "$root/etc/kioskctl/config.yaml" || fail 'fixture edit'
-sandbox /bin/bash -c :
+sandbox /bin/bash -c :  # create the bwrap mount points before the copy, so diff -r sees only the run
 cp -a "$root" "$work/before-rejected"
 upgrade
 expect_status 1 'the Upgrade with a rejected config'
@@ -298,7 +299,8 @@ mkdir "$root/etc/kioskctl/config.yaml.tmp"
 upgrade
 expect_status 1 'the Upgrade with an unwritable config'
 expect_output 'Error: migrating /etc/kioskctl/config.yaml to the current schema failed.'
-expect_output 'no service was restarted'
+expect_output 'no service was restarted, so the running Agent is still the previous release.'
+expect_output 'To return to the previous release instead, run scripts/rollback-0.6.sh'
 cmp -s "$fixtures/config-0.6.20-http.yaml" "$root/etc/kioskctl/config.yaml" || fail 'the failed migration changed the config'
 if grep -E '^(agent|systemctl) ' "$work/calls"; then fail 'the failed migration touched a service'; fi
 [[ $(unit_state kioskctl-agent.service) == active ]] || fail 'the plain-HTTP Agent is no longer running'

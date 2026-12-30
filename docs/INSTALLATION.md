@@ -349,7 +349,11 @@ Upgrading such a Kiosk needs no new settings: the Agent keeps its
      name (`Backed up the config to …`).
    - It keeps an existing pair in `/etc/kioskctl/tls`. 0.6 installers already
      generated one, which the plain-HTTP Agent did not use. If there is no
-     pair, the installer generates a self-signed one.
+     pair, the installer generates a self-signed one. A pair from a 0.6
+     installer was made valid for 365 days and is kept as it is, even when it
+     has expired; check it with
+     `sudo openssl x509 -noout -enddate -in /etc/kioskctl/tls/server.crt`. To
+     get a new one, move both files aside and rerun the installer.
    - It migrates the config to schema 13 and prints:
 
      ```text
@@ -357,10 +361,15 @@ Upgrading such a Kiosk needs no new settings: the Agent keeps its
      ```
 
      The migrated file has `version: 13` and an empty `admin.tls`, so the
-     generated pair is used. Every value you set is kept; settings the file
-     left out are written with their defaults, as when the Management UI
-     saves the config. Comments are not kept, but the backup still has them.
-     The file keeps its owner and mode and is replaced atomically.
+     generated pair is used. Every value you set is kept, and settings the
+     file leaves out stay out, so their defaults keep applying. Comments are
+     not kept, but the backup still has them. The file keeps its owner and
+     mode and is replaced atomically. The installer then prints the command
+     that restores the backup, which a rollback needs (see below):
+
+     ```text
+     Releases before this schema reject the migrated config. To roll back to one with scripts/rollback-0.6.sh, first restore its config: sudo cp -a /etc/kioskctl/config.yaml.backup-<timestamp> /etc/kioskctl/config.yaml
+     ```
    - It checks the migrated config (`configuration is valid (schema 13)`),
      restarts the Agent and prints the certificate fingerprint.
 
@@ -372,7 +381,9 @@ Upgrading such a Kiosk needs no new settings: the Agent keeps its
    If `browser.url` points at the Agent through a LAN address over `http://`,
    change it to `http://127.0.0.1:<admin.port>`.
 
-`sudo kioskctl migrate-config` does the same migration by hand. It rewrites
+The installer also migrates an older config during a
+[Legacy Account migration](#migrating-from-the-legacy-account), which has no
+rollback. `sudo kioskctl migrate-config` does the same migration by hand. It rewrites
 `/etc/kioskctl/config.yaml` only when the file's schema is older, and leaves a
 current file untouched (`… is already at schema 13; it was not changed`). A
 config it cannot migrate (invalid, or newer than the binary) stays as it is,
@@ -387,12 +398,11 @@ place, the rollback therefore stops before it changes anything:
 Error: the saved kioskctl rejects /etc/kioskctl/config.yaml. Restore the /etc/kioskctl/config.yaml.backup-<timestamp> that matches that release first, then rerun. Nothing was changed.
 ```
 
-Put back the backup the Upgrade made, then roll back. That is the file named
-in the installer's `Backed up the config to …` line, or in
-`Config unchanged since the backup …`:
+Put back the backup the Upgrade made, then roll back. The Upgrade printed the
+exact `sudo cp -a …` command; the backup is also the file named in its
+`Backed up the config to …` (or `Config unchanged since the backup …`) line:
 
 ```bash
-ls /etc/kioskctl/config.yaml.backup-*
 sudo cp -a /etc/kioskctl/config.yaml.backup-<timestamp> /etc/kioskctl/config.yaml
 sudo scripts/rollback-0.6.sh /var/backups/kioskctl-before-https
 ```

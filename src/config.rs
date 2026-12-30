@@ -41,7 +41,20 @@ fn merge(base: &mut Value, overlay: Value) {
     }
 }
 
-pub fn migrate(mut raw: Value) -> Result<Value> {
+/// The effective config: `raw` brought to [`CONFIG_VERSION`], merged over the
+/// defaults and validated.
+pub fn migrate(raw: Value) -> Result<Value> {
+    let raw = upgrade(raw)?;
+    let mut out = default_config();
+    merge(&mut out, raw);
+    validate(&out)?;
+    Ok(out)
+}
+
+/// `raw` brought to [`CONFIG_VERSION`] as written: old keys are moved and new
+/// ones added, but settings it leaves out stay out, so their defaults keep
+/// applying. Not validated; see [`migrate`].
+fn upgrade(mut raw: Value) -> Result<Value> {
     let version = raw.get("version").and_then(Value::as_u64).unwrap_or(1);
     if version > CONFIG_VERSION {
         bail!("config version {version} is newer than supported version {CONFIG_VERSION}")
@@ -76,14 +89,18 @@ pub fn migrate(mut raw: Value) -> Result<Value> {
             ha.insert("discovery_prefix".into(), v);
         }
     }
-    // 12 -> 13 (plain HTTP -> HTTPS only): `admin.host`, `admin.port` and the
-    // Admin Token keep their values, and the merge below adds an empty
-    // `admin.tls`, so the Agent serves the installer's generated pair.
+    if version <= 12 {
+        // 12 -> 13, plain HTTP -> HTTPS only (#13): `admin.host`, `admin.port`
+        // and the Admin Token keep their values. An empty `admin.tls` is
+        // written out, so the file shows that the generated pair is served.
+        if let Some(admin) = raw.get_mut("admin").and_then(Value::as_object_mut) {
+            admin
+                .entry("tls")
+                .or_insert_with(|| json!({"certificate": "", "key": ""}));
+        }
+    }
     raw["version"] = json!(CONFIG_VERSION);
-    let mut out = default_config();
-    merge(&mut out, raw);
-    validate(&out)?;
-    Ok(out)
+    Ok(raw)
 }
 
 pub fn validate(c: &Value) -> Result<()> {
@@ -209,24 +226,31 @@ pub enum FileMigration {
     Migrated { from: u64 },
 }
 
-/// Bring the config file at `path` to [`CONFIG_VERSION`] and save it in
-/// place (atomically, keeping its owner and mode). A file that is already
-/// current is not written. A file that does not exist, cannot be parsed, is
-/// newer than this release or fails validation is an error and stays as it is.
+/// Bring the config file at `path` to [`CONFIG_VERSION`] and write it back
+/// in place (atomically, keeping its owner and mode). Only the migration is
+/// written: settings the file leaves out are not filled in with defaults.
+/// A file that is already current is not written. A file that does not
+/// exist, cannot be parsed, is newer than this release or whose effective
+/// config fails validation is an error and stays as it is.
 pub fn migrate_file(path: &Path) -> Result<FileMigration> {
     let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
     let raw: Value = serde_yaml::from_str(&text).context("parse YAML")?;
     let from = raw.get("version").and_then(Value::as_u64).unwrap_or(1);
-    let migrated = migrate(raw)?;
+    migrate(raw.clone())?;
     if from == CONFIG_VERSION {
         return Ok(FileMigration::Current);
     }
-    save(path, &migrated)?;
+    write_atomic(path, &upgrade(raw)?)?;
     Ok(FileMigration::Migrated { from })
 }
 
+/// Save the effective config: `c` migrated, merged over the defaults and
+/// validated.
 pub fn save(path: &Path, c: &Value) -> Result<()> {
-    let valid = migrate(c.clone())?;
+    write_atomic(path, &migrate(c.clone())?)
+}
+
+fn write_atomic(path: &Path, valid: &Value) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?
     };
@@ -238,7 +262,7 @@ pub fn save(path: &Path, c: &Value) -> Result<()> {
         .truncate(true)
         .mode(0o600)
         .open(&tmp)?;
-    file.write_all(serde_yaml::to_string(&valid)?.as_bytes())?;
+    file.write_all(serde_yaml::to_string(valid)?.as_bytes())?;
     file.sync_all()?;
     if let Some(meta) = previous {
         fs::set_permissions(&tmp, fs::Permissions::from_mode(meta.mode() & 0o777))?;

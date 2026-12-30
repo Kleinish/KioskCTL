@@ -22,6 +22,10 @@ const ALLOWED_FILES: &[(&str, &str)] = &[
         "migration and conflict scenarios for install.sh",
     ),
     (
+        "tests/tls-migration-fixtures/install-0.6.20.sh",
+        "a byte-for-byte copy of the 0.6.20 install.sh, kept as a test fixture",
+    ),
+    (
         "tests/legacy_account_audit.rs",
         "this audit's own sample lines",
     ),

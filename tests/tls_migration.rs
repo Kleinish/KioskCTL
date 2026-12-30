@@ -129,13 +129,20 @@ fn migrate_config_brings_a_plain_http_config_to_the_current_schema_and_keeps_the
         Some("")
     );
     assert_eq!(at(&after, &["admin", "tls", "key"]).as_str(), Some(""));
-    // Every value the legacy file set is kept (only `version` changes);
-    // settings it left out are filled in with their defaults.
+    // Every value the legacy file set is kept (only `version` changes), and
+    // settings it left out stay out, so later default changes still apply.
     assert_eq!(
         at(&after, &["device", "name"]).as_str(),
         Some("Lobby Kiosk")
     );
     assert_kept(&before, &after, "");
+    let mut added = after.clone();
+    added["admin"]
+        .as_mapping_mut()
+        .unwrap()
+        .remove("tls")
+        .expect("admin.tls written");
+    assert_kept(&added, &before, "");
 
     let check = kioskctl(&legacy.config, &["check-config"]);
     assert!(check.status.success(), "{}", text(&check.stderr));
@@ -246,11 +253,10 @@ fn start_migrated_agent() -> Agent {
         let (tx, rx) = mpsc::channel();
         let pipe = child.stderr.take().unwrap();
         std::thread::spawn(move || {
+            // Keep reading after the startup line, so the Agent never blocks
+            // on a full pipe.
             for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                let listening = line.contains("listening on");
-                if tx.send(line).is_err() || listening {
-                    break;
-                }
+                let _ = tx.send(line);
             }
         });
         let deadline = Instant::now() + START_TIMEOUT;
