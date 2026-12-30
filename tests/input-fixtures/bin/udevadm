@@ -1,0 +1,9 @@
+#!/bin/sh
+# Test stand-in for udevadm (tests/input_suppression.rs): logs its arguments.
+# A file named udevadm-fails next to bin/ makes it fail like a real error.
+printf '%s\n' "$(basename "$0") $*" >> "$(dirname "$0")/../calls.log"
+if [ -e "$(dirname "$0")/../udevadm-fails" ]; then
+    echo "Failed to send reload request: Connection refused" >&2
+    exit 1
+fi
+exit 0

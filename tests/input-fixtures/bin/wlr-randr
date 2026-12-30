@@ -1,0 +1,7 @@
+#!/bin/sh
+# Test stand-in for wlr-randr (tests/input_suppression.rs): one output.
+printf '%s\n' "$(basename "$0") $*" >> "$(dirname "$0")/../calls.log"
+if [ "$#" -eq 0 ]; then
+    printf '%s\n' 'HDMI-A-1 "Test Monitor"' '  Enabled: yes'
+fi
+exit 0

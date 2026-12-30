@@ -1,0 +1,4 @@
+#!/bin/sh
+# Test stand-in for systemctl (tests/input_suppression.rs): logs its arguments.
+printf '%s\n' "$(basename "$0") $*" >> "$(dirname "$0")/../calls.log"
+exit 0

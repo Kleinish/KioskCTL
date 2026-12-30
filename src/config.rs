@@ -151,6 +151,13 @@ pub fn validate(c: &Value) -> Result<()> {
     if !command.is_empty() && !Path::new(command).is_absolute() {
         bail!("launcher.command must be an absolute path, or empty to use Chromium")
     }
+    for key in crate::input::KEYS {
+        if let Some(v) = c.pointer(&format!("/input/{key}")) {
+            if !v.is_boolean() {
+                bail!("input.{key} must be true or false")
+            }
+        }
+    }
     operator_tls_pair(c)?;
     if !c
         .pointer("/launcher/args")

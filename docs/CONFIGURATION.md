@@ -10,7 +10,7 @@ The default is `/etc/kioskctl/config.yaml`; override it with `--config` or `KIOS
 | `admin` | Bind address, port, API-token authentication, and the TLS certificate and key. Served over HTTPS only, with the generated `/etc/kioskctl/tls/server.{crt,key}` unless `admin.tls` names your own pair (see [TLS certificate and key](#tls-certificate-and-key)); plain HTTP from loopback only (see [INSTALLATION](INSTALLATION.md#management-api-and-ui-over-https)) |
 | `system` | User, TTY/session service, power-action policy |
 | `display` | Output, mode, refresh, scale, transform, brightness |
-| `input` | Touch rotation and pointer/touchpad suppression |
+| `input` | Input Suppression (touchscreen-emulated pointer, touchpad) and touch rotation, enforced at the compositor (see [Input settings](#input-settings)) |
 | `monitoring` | CPU, memory, disk, temperature thresholds |
 | `idle` | Dimming, panel-off, wake policy |
 | `screensaver` | Local image slideshow |
@@ -84,6 +84,87 @@ admin:
   Agent's journal line above is the one that matches what clients see.
 - Plain HTTP from loopback (the kiosk Browser) and the Admin Token work the
   same with either pair.
+
+## Input settings
+
+Input Suppression is done at the compositor (ADR-0004), never in the page, so
+it covers Chromium and a Launcher App alike. Stock Cage (Arch `cage` 0.3.1) has
+no input settings, config or IPC of its own. What it honours are libinput's
+udev properties, read when libinput adds a device and before it opens it:
+
+- `LIBINPUT_IGNORE_DEVICE=1`: libinput never opens the device, so Cage, and
+  every application in the session, gets no events from it. When no pointer is
+  left, Cage also hides the cursor.
+- `LIBINPUT_CALIBRATION_MATRIX`: the touchscreen's default calibration.
+
+The Agent turns the settings below into one managed rule file,
+`/etc/udev/rules.d/99-kioskctl-input.rules`. It writes the file only when it
+must change (or removes it when no rule is needed). It then runs `udevadm
+control --reload`, `udevadm trigger --action=change --subsystem-match=input`
+and `udevadm settle`, and restarts a running session with `systemctl
+try-restart kioskctl-browser.service`. libinput reads the properties only when
+it adds a device, so every change restarts Chromium or the Launcher App. A
+hot-plugged touchpad is covered as soon as it appears. The Agent does this at
+startup, on `POST /api/input/config` and `POST /api/display/config`, and when
+kiosk mode is enabled or disabled. If `udevadm` fails, the previous rule file is
+put back, the request fails with the error, and the session is not restarted.
+
+| Key | Default | What it does |
+|---|---|---|
+| `input.ignore_touch_mouse_emulation` | `true` | Ignores the mouse nodes that share a touchscreen's `phys` (the compatibility pointer some touchscreens expose next to their touch node, which keeps a cursor on screen). Real mice, touchpads and the touch node itself are not matched. The rule names the `phys` values found when it is written; a touchscreen plugged in later is covered at the next apply (for example the next Agent start). A `phys` with characters that are not a plain literal in a udev match (`*?[]\|"`, spaces) is not written and the device is reported as not suppressed. |
+| `input.disable_touchpad_in_kiosk` | `false` | Ignores every touchpad (`ID_INPUT_TOUCHPAD=1`) **while kiosk mode is enabled** (`/etc/kioskctl/kiosk.enabled`). Disabling kiosk mode removes the rule. udev properties apply to the whole host, so while the rule is in place no other libinput compositor on the machine gets the touchpad either. |
+| `input.rotate_touch_with_display` | `true` | Gives touchscreens the calibration matrix for `display.transform`: `90` → `0 -1 1 1 0 0`, `180` → `-1 0 1 0 -1 1`, `270` → `0 1 0 -1 0 1` (wlroots' own touch transform). `normal` needs no rule. Cage only maps touch to an output when wlroots knows the output's name, which its libinput backend never sets, so without this a rotated display gets unrotated touch. The rule replaces any calibration matrix from hwdb for that touchscreen. |
+
+All three must be `true` or `false`; anything else is rejected (`input.<key>
+must be true or false`) and nothing is saved. The Management UI's
+**Display & Input** form sends these keys with the display settings, and they
+are saved under `input`.
+
+### What the status reports
+
+`GET /api/status` reads the state back from the host on every request rather
+than echoing the config:
+
+- `input_devices`: every `/dev/input/event*` node with its name, `phys`, udev
+  class (`touchscreen`, `touchpad`, `tablet`, `mouse`, `keyboard`, `other`),
+  `ignored_by_libinput`, `calibration_matrix`, and `open_in_compositor`
+  (whether the running Cage holds the node open, from `/proc/<pid>/fd`; `null`
+  when Cage is not running).
+- `touch_pointer_suppression` and `touchpad_suppression`: `enabled`, the
+  `candidates` (each with `ignored_by_libinput`, `open_in_compositor` and
+  `suppressed`), `active_count`, `rule_installed` and `state`. The touchpad
+  entry also has `configured` and `kiosk_enabled`.
+- `touch_mapping`: `enabled`, `transform`, the wanted `matrix`, the
+  `touchscreens`, the matrices udev has applied (`active_matrices`) and `state`.
+- `input_suppression`: whether Cage is running, the rule file, and
+  `not_enforced` (below).
+
+| `state` | Meaning |
+|---|---|
+| `active` | Every candidate is ignored by udev **and** not open in the running Cage (touch mapping: every touchscreen has the matrix and Cage started after the rule was written). |
+| `pending_restart` | udev has the property, but the running Cage opened the device before that. It applies when the session restarts. |
+| `not_applied` | The mode is on but udev does not have the property for every candidate (the rule did not take, or a `phys` could not be matched safely). |
+| `waiting_for_compositor` | udev has the property; Cage is not running. |
+| `unknown` | Cage is running but its open devices cannot be read. |
+| `suppressed_outside_kioskctl` | The mode is off but udev still ignores a candidate, for example because of a rule left by an older release (`99-kioskctl-touch-pointer.rules`, `99-kioskctl-touchpad.rules`). |
+| `off`, `no_devices`, `not_needed` | The mode is off; it is on but there is no such device; no matrix is needed (`display.transform: normal`). |
+
+### What stock Cage cannot suppress
+
+Input Suppression covers physical devices handled by libinput. It does not
+cover:
+
+- **Virtual pointers and keyboards.** Cage 0.3.1 always offers
+  `zwlr_virtual_pointer_manager_v1` and `zwp_virtual_keyboard_manager_v1`, and
+  no option turns them off. A Wayland client in the session, such as a Launcher
+  App or a tool it starts, can create a pointer that libinput never sees. A
+  Chromium page cannot use these protocols.
+- **Reading `/dev/input` directly.** The installer adds the `kiosk` account to
+  the `input` group, so a Launcher App can open an event node itself and read a
+  suppressed touchpad (it cannot pass those events to other applications).
+
+The status lists both under `input_suppression.not_enforced`, and `active`
+never covers them.
 
 ## Native application launcher
 

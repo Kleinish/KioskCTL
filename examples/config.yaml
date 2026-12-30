@@ -59,10 +59,12 @@ display:
   settle_delay: 1.0
   reinitialize_on_start: true
   brightness_backend: auto
+# Enforced at the compositor through /etc/udev/rules.d/99-kioskctl-input.rules;
+# see docs/CONFIGURATION.md (Input settings).
 input:
-  rotate_touch_with_display: true
-  ignore_touch_mouse_emulation: true
-  disable_touchpad_in_kiosk: false
+  rotate_touch_with_display: true # touch follows display.transform
+  ignore_touch_mouse_emulation: true # ignore a touchscreen's compatibility mouse node
+  disable_touchpad_in_kiosk: false # ignore touchpads while kiosk mode is enabled
 audio:
   provider: auto
 temperature:
