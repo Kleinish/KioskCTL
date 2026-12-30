@@ -597,7 +597,9 @@ async fn the_touchpad_is_suppressed_only_while_kiosk_mode_is_enabled() {
 async fn the_display_form_saves_input_settings_under_input_and_rotates_touch_with_the_display() {
     let kiosk = Kiosk::new();
     kiosk.kiosk_devices();
-    kiosk.cage(4242, &["event5"], now() - 60);
+    // Started in the same second as the rule will be written, so only the
+    // Agent's record of the running Cage can tell that it predates the rule.
+    kiosk.cage(4242, &["event5"], now());
     let agent = start(&kiosk, "input:\n  ignore_touch_mouse_emulation: false\n");
     assert_eq!(kiosk.rules(), None);
     let s = status(&agent).await;
@@ -620,7 +622,7 @@ async fn the_display_form_saves_input_settings_under_input_and_rotates_touch_wit
         json!({"output": "auto", "transform": "90", "scale": 1.0,
                "rotate_touch_with_display": true,
                "ignore_touch_mouse_emulation": false,
-               "disable_touchpad_in_kiosk": false}),
+               "disable_touchpad_in_kiosk": true}),
     )
     .await;
     assert_eq!(code, 200, "{r}");
@@ -638,6 +640,15 @@ async fn the_display_form_saves_input_settings_under_input_and_rotates_touch_wit
         cfg["input"]["rotate_touch_with_display"],
         serde_yaml::Value::Bool(true)
     );
+    assert_eq!(
+        cfg["input"]["disable_touchpad_in_kiosk"],
+        serde_yaml::Value::Bool(true)
+    );
+    // The running config has it under `input` too (kiosk mode is off, so no
+    // touchpad rule yet).
+    let tp = &r["input"]["touchpad_suppression"];
+    assert_eq!(tp["configured"], true);
+    assert_eq!(tp["enabled"], false);
     let rules = kiosk.rules().expect("calibration rule");
     assert!(
         rules.contains(

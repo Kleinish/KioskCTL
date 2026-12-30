@@ -814,19 +814,7 @@ async fn generic_post(
         Ok(v) => v,
         Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };
-    let mut body: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
-    // The Management UI sends the input settings with the display form; they
-    // belong in `input`, where the input rules are made from.
-    let mut input_patch = json!({});
-    if path == "display/config" {
-        if let Some(o) = body.as_object_mut() {
-            for key in input::KEYS {
-                if let Some(v) = o.remove(*key) {
-                    input_patch[*key] = v;
-                }
-            }
-        }
-    }
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
     let pointer = match path.as_str() {
         "mqtt/config" => Some("/mqtt"),
         "idle/config" => Some("/idle"),
@@ -846,17 +834,19 @@ async fn generic_post(
         if let Some(target) = next.pointer_mut(p) {
             merge_object(target, body)
         }
-        if let Some(target) = next.pointer_mut("/input") {
-            merge_object(target, input_patch)
+        // The display form also carries the input settings; saving moves them
+        // to `input` (see `config::upgrade`), and the running config is the
+        // saved one.
+        match config::save(&s.config_path, &next) {
+            Ok(saved) => *c = saved,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"detail":e.to_string()})),
+                )
+                    .into_response();
+            }
         }
-        if let Err(e) = config::save(&s.config_path, &next) {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"detail":e.to_string()})),
-            )
-                .into_response();
-        }
-        *c = next;
     }
     let snapshot = c.clone();
     drop(c);

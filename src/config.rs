@@ -273,9 +273,11 @@ pub fn migrate_file(path: &Path) -> Result<FileMigration> {
 }
 
 /// Save the effective config: `c` migrated, merged over the defaults and
-/// validated.
-pub fn save(path: &Path, c: &Value) -> Result<()> {
-    write_atomic(path, &migrate(c.clone())?)
+/// validated. Returns what was saved.
+pub fn save(path: &Path, c: &Value) -> Result<Value> {
+    let effective = migrate(c.clone())?;
+    write_atomic(path, &effective)?;
+    Ok(effective)
 }
 
 fn write_atomic(path: &Path, valid: &Value) -> Result<()> {
