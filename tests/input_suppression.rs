@@ -1,6 +1,6 @@
 //! Input Suppression through the Management API (#14, ADR-0004).
 //!
-//! Each test starts the real `kioskctl serve` over HTTPS with a fixture host:
+//! Each test starts the real `kioskctl serve` over HTTPS with a fixture Kiosk:
 //! `sys/class/input` and `run/udev/data` give the input devices as the kernel
 //! and udev report them, and `proc/<pid>` is a running Cage with the input
 //! nodes it holds open. The Agent writes the managed udev rule under the same
@@ -79,13 +79,13 @@ fn now() -> u64 {
         .as_secs()
 }
 
-/// A fixture host: devices, udev database, processes, and the stand-ins.
-struct Host {
+/// A fixture Kiosk: devices, udev database, processes, and the stand-ins.
+struct Kiosk {
     dir: tempfile::TempDir,
 }
 
-impl Host {
-    fn new() -> Host {
+impl Kiosk {
+    fn new() -> Kiosk {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
@@ -96,9 +96,9 @@ impl Host {
         for d in ["root/sys/class/input", "root/run/udev/data", "root/proc"] {
             std::fs::create_dir_all(dir.path().join(d)).unwrap();
         }
-        let host = Host { dir };
-        host.write("proc/stat", "cpu  1 2 3\nbtime 1000\n");
-        host
+        let kiosk = Kiosk { dir };
+        kiosk.write("proc/stat", "cpu  1 2 3\nbtime 1000\n");
+        kiosk
     }
     fn root(&self) -> PathBuf {
         self.dir.path().join("root")
@@ -229,32 +229,32 @@ impl Drop for Agent {
     }
 }
 
-/// Start the Agent on `host` with extra config (YAML at the root level).
-fn start(host: &Host, extra: &str) -> Agent {
+/// Start the Agent on `kiosk` with extra config (YAML at the root level).
+fn start(kiosk: &Kiosk, extra: &str) -> Agent {
     for _ in 0..3 {
         let port = free_port();
-        let plugins = host.dir.path().join("plugins.d");
+        let plugins = kiosk.dir.path().join("plugins.d");
         std::fs::create_dir_all(&plugins).unwrap();
         std::fs::write(
-            host.config_path(),
+            kiosk.config_path(),
             format!(
                 "version: 13\nadmin:\n  host: 0.0.0.0\n  port: {port}\n  auth:\n    enabled: true\n    token: {TOKEN}\nplugins:\n  directory: '{}'\nsystem:\n  enabled_marker: '{}'\n{extra}",
                 plugins.display(),
-                host.marker().display()
+                kiosk.marker().display()
             ),
         )
         .unwrap();
         let path = format!(
             "{}:{}",
-            host.dir.path().join("bin").display(),
+            kiosk.dir.path().join("bin").display(),
             std::env::var("PATH").unwrap_or_default()
         );
         let mut child = Command::new(env!("CARGO_BIN_EXE_kioskctl"))
             .arg("--config")
-            .arg(host.config_path())
+            .arg(kiosk.config_path())
             .arg("serve")
             .env("KIOSKCTL_TLS_DIR", pair())
-            .env("KIOSKCTL_HOST_ROOT", host.root())
+            .env("KIOSKCTL_INPUT_ROOT", kiosk.root())
             .env("PATH", path)
             .env_remove("RUST_LOG")
             .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -335,10 +335,10 @@ fn events(list: &Value) -> Vec<String> {
 const APPLY_CALLS: &str = "udevadm control --reload\nudevadm trigger --action=change --subsystem-match=input\nudevadm settle --timeout=10\n";
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_status_lists_the_hosts_input_devices_as_udev_classifies_them() {
-    let host = Host::new();
-    host.kiosk_devices();
-    let agent = start(&host, "");
+async fn the_status_lists_the_kiosks_input_devices_as_udev_classifies_them() {
+    let kiosk = Kiosk::new();
+    kiosk.kiosk_devices();
+    let agent = start(&kiosk, "");
 
     let denied = client()
         .get(format!("{}/api/status", base(&agent)))
@@ -418,18 +418,18 @@ async fn the_status_lists_the_hosts_input_devices_as_udev_classifies_them() {
 #[tokio::test(flavor = "multi_thread")]
 async fn touch_pointer_suppression_is_active_only_once_udev_ignores_the_node_and_cage_no_longer_holds_it()
  {
-    let host = Host::new();
-    host.kiosk_devices();
-    host.cage(
+    let kiosk = Kiosk::new();
+    kiosk.kiosk_devices();
+    kiosk.cage(
         4242,
         &["event4", "event5", "event6", "event7", "event8"],
         now() - 60,
     );
-    let agent = start(&host, "");
+    let agent = start(&kiosk, "");
 
     // The default (ignore_touch_mouse_emulation: true) is applied at start:
     // one rule for the touchscreen's phys, udev re-run, the session restarted.
-    let rules = host.rules().expect("rule file written at start");
+    let rules = kiosk.rules().expect("rule file written at start");
     assert!(
         rules.contains(&format!(
             r#"ENV{{ID_INPUT_MOUSE}}=="1", ENV{{ID_INPUT_TOUCHSCREEN}}!="1", ATTRS{{phys}}=="{TOUCH_PHYS}", ENV{{LIBINPUT_IGNORE_DEVICE}}="1""#
@@ -441,7 +441,7 @@ async fn touch_pointer_suppression_is_active_only_once_udev_ignores_the_node_and
         "USB mouse matched:\n{rules}"
     );
     assert_eq!(
-        host.calls(),
+        kiosk.calls(),
         format!("{APPLY_CALLS}systemctl try-restart kioskctl-browser.service\n")
     );
 
@@ -454,7 +454,7 @@ async fn touch_pointer_suppression_is_active_only_once_udev_ignores_the_node_and
     assert_eq!(tp["active_count"], 0);
 
     // udev has applied it, but this Cage opened the node before that.
-    host.udev(
+    kiosk.udev(
         "event6",
         &["ID_INPUT=1", "ID_INPUT_MOUSE=1", "LIBINPUT_IGNORE_DEVICE=1"],
     );
@@ -466,13 +466,13 @@ async fn touch_pointer_suppression_is_active_only_once_udev_ignores_the_node_and
     assert_eq!(tp["active_count"], 0);
 
     // Cage is stopped: nothing is suppressed right now.
-    host.stop_cage(4242);
+    kiosk.stop_cage(4242);
     let tp = &status(&agent).await["touch_pointer_suppression"];
     assert_eq!(tp["state"], "waiting_for_compositor");
     assert_eq!(tp["candidates"][0]["suppressed"], Value::Null);
 
     // The restarted Cage did not open the ignored node: suppressed.
-    host.cage(4300, &["event4", "event5", "event7", "event8"], now());
+    kiosk.cage(4300, &["event4", "event5", "event7", "event8"], now());
     let s = status(&agent).await;
     let tp = &s["touch_pointer_suppression"];
     assert_eq!(tp["state"], "active");
@@ -489,12 +489,12 @@ async fn touch_pointer_suppression_is_active_only_once_udev_ignores_the_node_and
 
 #[tokio::test(flavor = "multi_thread")]
 async fn turning_a_mode_off_removes_its_rule_and_restarts_the_running_session() {
-    let host = Host::new();
-    host.kiosk_devices();
-    host.cage(4242, &["event5"], now() - 60);
-    let agent = start(&host, "");
-    assert!(host.rules().is_some());
-    host.clear_calls();
+    let kiosk = Kiosk::new();
+    kiosk.kiosk_devices();
+    kiosk.cage(4242, &["event5"], now() - 60);
+    let agent = start(&kiosk, "");
+    assert!(kiosk.rules().is_some());
+    kiosk.clear_calls();
 
     let (code, r) = post(
         &agent,
@@ -505,20 +505,20 @@ async fn turning_a_mode_off_removes_its_rule_and_restarts_the_running_session() 
     assert_eq!(code, 200, "{r}");
     assert_eq!(r["session_restarted"], true);
     assert_eq!(r["input"]["rules_changed"], true);
-    assert_eq!(host.rules(), None, "no rule is needed any more");
+    assert_eq!(kiosk.rules(), None, "no rule is needed any more");
     assert_eq!(
-        host.calls(),
+        kiosk.calls(),
         format!("{APPLY_CALLS}systemctl try-restart kioskctl-browser.service\n")
     );
     assert_eq!(r["input"]["touch_pointer_suppression"]["enabled"], false);
     assert_eq!(r["input"]["touch_pointer_suppression"]["state"], "off");
     assert_eq!(
-        host.config()["input"]["ignore_touch_mouse_emulation"],
+        kiosk.config()["input"]["ignore_touch_mouse_emulation"],
         serde_yaml::Value::Bool(false)
     );
 
     // The same settings again change nothing and restart nothing.
-    host.clear_calls();
+    kiosk.clear_calls();
     let (code, r) = post(
         &agent,
         "input/config",
@@ -527,11 +527,11 @@ async fn turning_a_mode_off_removes_its_rule_and_restarts_the_running_session() 
     .await;
     assert_eq!(code, 200, "{r}");
     assert_eq!(r["session_restarted"], false);
-    assert_eq!(host.calls(), "");
+    assert_eq!(kiosk.calls(), "");
 
     // A node still ignored by udev while the mode is off is reported, not
     // hidden (for example a rule left by an older release).
-    host.udev(
+    kiosk.udev(
         "event6",
         &["ID_INPUT=1", "ID_INPUT_MOUSE=1", "LIBINPUT_IGNORE_DEVICE=1"],
     );
@@ -542,14 +542,14 @@ async fn turning_a_mode_off_removes_its_rule_and_restarts_the_running_session() 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_touchpad_is_suppressed_only_while_kiosk_mode_is_enabled() {
-    let host = Host::new();
-    host.kiosk_devices();
+    let kiosk = Kiosk::new();
+    kiosk.kiosk_devices();
     let agent = start(
-        &host,
+        &kiosk,
         "input:\n  ignore_touch_mouse_emulation: false\n  disable_touchpad_in_kiosk: true\n",
     );
     // Kiosk mode is off: no rule, the mode is not enabled.
-    assert_eq!(host.rules(), None);
+    assert_eq!(kiosk.rules(), None);
     let s = status(&agent).await;
     assert_eq!(s["touchpad_suppression"]["configured"], true);
     assert_eq!(s["touchpad_suppression"]["kiosk_enabled"], false);
@@ -558,17 +558,17 @@ async fn the_touchpad_is_suppressed_only_while_kiosk_mode_is_enabled() {
 
     let (code, r) = post(&agent, "kiosk/enable", json!({})).await;
     assert_eq!(code, 200, "{r}");
-    let rules = host.rules().expect("touchpad rule");
+    let rules = kiosk.rules().expect("touchpad rule");
     assert!(
         rules.contains(r#"ENV{ID_INPUT_TOUCHPAD}=="1", ENV{LIBINPUT_IGNORE_DEVICE}="1""#),
         "{rules}"
     );
     // udev re-runs first, then the session starts with the rule in place.
     assert_eq!(
-        host.calls(),
+        kiosk.calls(),
         format!("{APPLY_CALLS}systemctl enable --now kioskctl-browser.service\n")
     );
-    host.udev(
+    kiosk.udev(
         "event8",
         &[
             "ID_INPUT=1",
@@ -576,32 +576,42 @@ async fn the_touchpad_is_suppressed_only_while_kiosk_mode_is_enabled() {
             "LIBINPUT_IGNORE_DEVICE=1",
         ],
     );
-    host.cage(4500, &["event4", "event5", "event6", "event7"], now());
+    kiosk.cage(4500, &["event4", "event5", "event6", "event7"], now());
     let tp = &status(&agent).await["touchpad_suppression"];
     assert_eq!(tp["enabled"], true);
     assert_eq!(tp["state"], "active");
     assert_eq!(tp["active_count"], 1);
 
-    host.stop_cage(4500);
-    host.clear_calls();
+    kiosk.stop_cage(4500);
+    kiosk.clear_calls();
     let (code, r) = post(&agent, "kiosk/disable", json!({})).await;
     assert_eq!(code, 200, "{r}");
-    assert_eq!(host.rules(), None, "touchpad rule left behind");
+    assert_eq!(kiosk.rules(), None, "touchpad rule left behind");
     assert_eq!(
-        host.calls(),
+        kiosk.calls(),
         format!("{APPLY_CALLS}systemctl stop kioskctl-browser.service\n")
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_display_form_saves_input_settings_under_input_and_rotates_touch_with_the_display() {
-    let host = Host::new();
-    host.kiosk_devices();
-    host.cage(4242, &["event5"], now() - 60);
-    let agent = start(&host, "input:\n  ignore_touch_mouse_emulation: false\n");
-    assert_eq!(host.rules(), None);
+    let kiosk = Kiosk::new();
+    kiosk.kiosk_devices();
+    kiosk.cage(4242, &["event5"], now() - 60);
+    let agent = start(&kiosk, "input:\n  ignore_touch_mouse_emulation: false\n");
+    assert_eq!(kiosk.rules(), None);
     let s = status(&agent).await;
     assert_eq!(s["touch_mapping"]["state"], "not_needed");
+    // A matrix from hwdb is the device's own, not a missing rule of ours.
+    kiosk.udev(
+        "event5",
+        &[
+            "ID_INPUT=1",
+            "ID_INPUT_TOUCHSCREEN=1",
+            "LIBINPUT_CALIBRATION_MATRIX=1 0 0 0 1 0",
+        ],
+    );
+    assert_eq!(status(&agent).await["touch_mapping"]["state"], "not_needed");
 
     // The Management UI's display form (web/app.js) sends these keys.
     let (code, r) = post(
@@ -615,7 +625,7 @@ async fn the_display_form_saves_input_settings_under_input_and_rotates_touch_wit
     .await;
     assert_eq!(code, 200, "{r}");
     assert_eq!(r["session_restarted"], true);
-    let cfg = host.config();
+    let cfg = kiosk.config();
     assert_eq!(cfg["display"]["transform"], serde_yaml::Value::from("90"));
     for key in [
         "rotate_touch_with_display",
@@ -628,7 +638,7 @@ async fn the_display_form_saves_input_settings_under_input_and_rotates_touch_wit
         cfg["input"]["rotate_touch_with_display"],
         serde_yaml::Value::Bool(true)
     );
-    let rules = host.rules().expect("calibration rule");
+    let rules = kiosk.rules().expect("calibration rule");
     assert!(
         rules.contains(
             r#"ENV{ID_INPUT_TOUCHSCREEN}=="1", ENV{LIBINPUT_CALIBRATION_MATRIX}="0 -1 1 1 0 0""#
@@ -636,7 +646,7 @@ async fn the_display_form_saves_input_settings_under_input_and_rotates_touch_wit
         "{rules}"
     );
     // wlr-randr rotates the output first, then the session restarts.
-    let calls = host.calls();
+    let calls = kiosk.calls();
     let randr = calls
         .find("wlr-randr --output HDMI-A-1 --transform 90")
         .expect(&calls);
@@ -646,7 +656,7 @@ async fn the_display_form_saves_input_settings_under_input_and_rotates_touch_wit
     let tm = &r["input"]["touch_mapping"];
     assert_eq!(tm["matrix"], "0 -1 1 1 0 0");
     assert_eq!(tm["state"], "not_applied");
-    host.udev(
+    kiosk.udev(
         "event5",
         &[
             "ID_INPUT=1",
@@ -658,8 +668,8 @@ async fn the_display_form_saves_input_settings_under_input_and_rotates_touch_wit
     let tm = &status(&agent).await["touch_mapping"];
     assert_eq!(tm["state"], "pending_restart");
     assert_eq!(tm["active_matrices"], json!({"event5": "0 -1 1 1 0 0"}));
-    host.stop_cage(4242);
-    host.cage(4600, &["event5"], now() + 5);
+    kiosk.stop_cage(4242);
+    kiosk.cage(4600, &["event5"], now() + 5);
     assert_eq!(status(&agent).await["touch_mapping"]["state"], "active");
 
     // Turning rotation off removes the matrix rule.
@@ -670,16 +680,16 @@ async fn the_display_form_saves_input_settings_under_input_and_rotates_touch_wit
     )
     .await;
     assert_eq!(code, 200, "{r}");
-    assert_eq!(host.rules(), None);
+    assert_eq!(kiosk.rules(), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_non_boolean_input_setting_is_rejected_and_nothing_is_written() {
-    let host = Host::new();
-    host.kiosk_devices();
-    let agent = start(&host, "input:\n  ignore_touch_mouse_emulation: false\n");
-    let before = std::fs::read_to_string(host.config_path()).unwrap();
-    host.clear_calls();
+    let kiosk = Kiosk::new();
+    kiosk.kiosk_devices();
+    let agent = start(&kiosk, "input:\n  ignore_touch_mouse_emulation: false\n");
+    let before = std::fs::read_to_string(kiosk.config_path()).unwrap();
+    kiosk.clear_calls();
     let (code, r) = post(
         &agent,
         "input/config",
@@ -694,9 +704,12 @@ async fn a_non_boolean_input_setting_is_rejected_and_nothing_is_written() {
             .contains("input.disable_touchpad_in_kiosk must be true or false"),
         "{r}"
     );
-    assert_eq!(std::fs::read_to_string(host.config_path()).unwrap(), before);
-    assert_eq!(host.rules(), None);
-    assert_eq!(host.calls(), "");
+    assert_eq!(
+        std::fs::read_to_string(kiosk.config_path()).unwrap(),
+        before
+    );
+    assert_eq!(kiosk.rules(), None);
+    assert_eq!(kiosk.calls(), "");
     // Nor is it kept in the running config.
     assert_eq!(
         status(&agent).await["input_config"]["disable_touchpad_in_kiosk"],
@@ -706,24 +719,24 @@ async fn a_non_boolean_input_setting_is_rejected_and_nothing_is_written() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_candidate_that_cannot_be_matched_safely_is_never_reported_as_suppressed() {
-    let host = Host::new();
+    let kiosk = Kiosk::new();
     // A touchscreen and its mouse node whose phys has a udev glob character.
     let odd = "usb-0000:00:14.0-7*/input0";
-    host.device(
+    kiosk.device(
         "event5",
         "Odd Touch",
         odd,
         Some(&["ID_INPUT=1", "ID_INPUT_TOUCHSCREEN=1"]),
     );
-    host.device(
+    kiosk.device(
         "event6",
         "Odd Touch Mouse",
         odd,
         Some(&["ID_INPUT=1", "ID_INPUT_MOUSE=1"]),
     );
-    host.cage(4242, &["event5", "event6"], now() - 60);
-    let agent = start(&host, "");
-    assert_eq!(host.rules(), None, "no rule may carry {odd:?}");
+    kiosk.cage(4242, &["event5", "event6"], now() - 60);
+    let agent = start(&kiosk, "");
+    assert_eq!(kiosk.rules(), None, "no rule may carry {odd:?}");
     let tp = &status(&agent).await["touch_pointer_suppression"];
     assert_eq!(tp["candidates"][0]["rule_safe_phys"], false);
     assert_eq!(tp["state"], "not_applied");
@@ -732,12 +745,12 @@ async fn a_candidate_that_cannot_be_matched_safely_is_never_reported_as_suppress
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_udev_reload_is_reported_and_the_session_is_not_restarted() {
-    let host = Host::new();
-    host.kiosk_devices();
-    host.cage(4242, &["event5", "event6"], now() - 60);
-    let agent = start(&host, "input:\n  ignore_touch_mouse_emulation: false\n");
-    std::fs::write(host.dir.path().join("udevadm-fails"), "").unwrap();
-    host.clear_calls();
+    let kiosk = Kiosk::new();
+    kiosk.kiosk_devices();
+    kiosk.cage(4242, &["event5", "event6"], now() - 60);
+    let agent = start(&kiosk, "input:\n  ignore_touch_mouse_emulation: false\n");
+    std::fs::write(kiosk.dir.path().join("udevadm-fails"), "").unwrap();
+    kiosk.clear_calls();
     let (code, r) = post(
         &agent,
         "input/config",
@@ -749,16 +762,16 @@ async fn a_failed_udev_reload_is_reported_and_the_session_is_not_restarted() {
         r["detail"].as_str().unwrap().contains("udevadm failed"),
         "{r}"
     );
-    assert!(!host.calls().contains("systemctl"), "{}", host.calls());
+    assert!(!kiosk.calls().contains("systemctl"), "{}", kiosk.calls());
     // The rule file is put back as it was, so the next apply tries again,
     // and the status tells the truth: enabled, nothing suppressed.
-    assert_eq!(host.rules(), None);
+    assert_eq!(kiosk.rules(), None);
     let tp = &status(&agent).await["touch_pointer_suppression"];
     assert_eq!(tp["enabled"], true);
     assert_eq!(tp["rule_installed"], false);
     assert_eq!(tp["state"], "not_applied");
-    std::fs::remove_file(host.dir.path().join("udevadm-fails")).unwrap();
-    host.clear_calls();
+    std::fs::remove_file(kiosk.dir.path().join("udevadm-fails")).unwrap();
+    kiosk.clear_calls();
     let (code, r) = post(
         &agent,
         "input/config",
@@ -766,9 +779,99 @@ async fn a_failed_udev_reload_is_reported_and_the_session_is_not_restarted() {
     )
     .await;
     assert_eq!(code, 200, "{r}");
-    assert!(host.rules().is_some());
+    assert!(kiosk.rules().is_some());
     assert_eq!(
-        host.calls(),
+        kiosk.calls(),
         format!("{APPLY_CALLS}systemctl try-restart kioskctl-browser.service\n")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_an_agent_restart_a_cage_older_than_the_rule_file_is_still_pending() {
+    let kiosk = Kiosk::new();
+    kiosk.kiosk_devices();
+    kiosk.udev(
+        "event5",
+        &[
+            "ID_INPUT=1",
+            "ID_INPUT_TOUCHSCREEN=1",
+            "LIBINPUT_CALIBRATION_MATRIX=-1 0 1 0 -1 1",
+        ],
+    );
+    kiosk.cage(4242, &["event5"], now() - 60);
+    let extra = "display:\n  transform: \"180\"\ninput:\n  ignore_touch_mouse_emulation: false\n";
+    let first = start(&kiosk, extra);
+    assert!(
+        kiosk
+            .rules()
+            .unwrap()
+            .contains("LIBINPUT_CALIBRATION_MATRIX}=\"-1 0 1 0 -1 1\"")
+    );
+    assert_eq!(
+        status(&first).await["touch_mapping"]["state"],
+        "pending_restart"
+    );
+    drop(first);
+
+    // A new Agent finds the rule file already right and restarts nothing; it
+    // knows only the start times, and this Cage predates the file.
+    kiosk.clear_calls();
+    let second = start(&kiosk, extra);
+    assert_eq!(kiosk.calls(), "");
+    assert_eq!(
+        status(&second).await["touch_mapping"]["state"],
+        "pending_restart"
+    );
+    kiosk.stop_cage(4242);
+    kiosk.cage(4300, &["event5"], now() + 5);
+    assert_eq!(status(&second).await["touch_mapping"]["state"], "active");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn input_settings_an_older_ui_saved_under_display_are_read_from_there() {
+    let kiosk = Kiosk::new();
+    kiosk.kiosk_devices();
+    let agent = start(&kiosk, "display:\n  ignore_touch_mouse_emulation: false\n");
+    assert_eq!(kiosk.rules(), None);
+    let s = status(&agent).await;
+    assert_eq!(s["touch_pointer_suppression"]["enabled"], false);
+    assert_eq!(s["input_config"]["ignore_touch_mouse_emulation"], false);
+    assert_eq!(
+        s["display_config"].get("ignore_touch_mouse_emulation"),
+        None
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kiosk_mode_is_enabled_even_when_the_input_rules_cannot_be_applied() {
+    let kiosk = Kiosk::new();
+    kiosk.kiosk_devices();
+    let agent = start(
+        &kiosk,
+        "input:\n  ignore_touch_mouse_emulation: false\n  disable_touchpad_in_kiosk: true\n",
+    );
+    std::fs::write(kiosk.dir.path().join("udevadm-fails"), "").unwrap();
+    kiosk.clear_calls();
+    let (code, r) = post(&agent, "kiosk/enable", json!({})).await;
+    assert_eq!(code, 400, "{r}");
+    let detail = r["detail"].as_str().unwrap();
+    assert!(
+        detail.contains(
+            "kiosk mode is enabled and the Browser started, but the input settings were not applied"
+        ),
+        "{r}"
+    );
+    assert!(kiosk.marker().exists());
+    assert!(
+        kiosk
+            .calls()
+            .contains("systemctl enable --now kioskctl-browser.service"),
+        "{}",
+        kiosk.calls()
+    );
+    assert_eq!(kiosk.rules(), None);
+    assert_eq!(
+        status(&agent).await["touchpad_suppression"]["state"],
+        "not_applied"
     );
 }

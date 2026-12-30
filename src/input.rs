@@ -11,7 +11,7 @@
 //!
 //! The Agent writes one managed udev rule file for the `input` settings, makes
 //! udev re-evaluate the input devices and restarts the Cage session so
-//! libinput re-adds them. The status is read back from the host: the udev
+//! libinput re-adds them. The status is read back from the Kiosk: the udev
 //! database says what libinput will do with a device, and the running Cage
 //! process's open file descriptors say whether it has the device now.
 //!
@@ -30,14 +30,14 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-/// The managed rule file, relative to the host root.
+/// The managed rule file, relative to the [`InputRoot`].
 pub const RULES_FILE: &str = "etc/udev/rules.d/99-kioskctl-input.rules";
 
 /// What stock Cage cannot be made to suppress; reported in the status so no
 /// one reads `active` as covering these.
 pub const NOT_ENFORCED: &[&str] = &[
     "virtual pointers and keyboards that a Wayland client (for example a Launcher App) creates through Cage's zwlr_virtual_pointer_manager_v1 and zwp_virtual_keyboard_manager_v1; Cage 0.3.1 always offers both",
-    "a process that reads /dev/input itself: the kiosk account is in the input group",
+    "a process that reads /dev/input itself: the Kiosk Account (kiosk) is in the input group",
 ];
 
 /// The `input` settings (`input.<key>`), all booleans.
@@ -53,22 +53,23 @@ const SECTION_TOUCH_POINTER: &str = "# kioskctl: input.ignore_touch_mouse_emulat
 const SECTION_TOUCHPAD: &str = "# kioskctl: input.disable_touchpad_in_kiosk";
 const SECTION_TOUCH_MAPPING: &str = "# kioskctl: input.rotate_touch_with_display";
 
-/// Where the host's input state is read and the rule file written. Tests point
-/// it at a fixture tree; the Agent uses `/`.
+/// The filesystem root the Kiosk's input state is read from (`sys/class/input`,
+/// `run/udev/data`, `proc`) and the rule file is written under. Tests point it
+/// at a fixture tree; the Agent uses `/`.
 #[derive(Clone, Debug)]
-pub struct Host {
+pub struct InputRoot {
     root: PathBuf,
 }
 
-impl Default for Host {
+impl Default for InputRoot {
     fn default() -> Self {
-        Host { root: "/".into() }
+        InputRoot { root: "/".into() }
     }
 }
 
-impl Host {
+impl InputRoot {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Host { root: root.into() }
+        InputRoot { root: root.into() }
     }
     fn at(&self, rel: &str) -> PathBuf {
         self.root.join(rel)
@@ -133,8 +134,8 @@ fn classify(props: Option<&BTreeMap<String, String>>) -> &'static str {
     }
 }
 
-fn udev_props(host: &Host, dev: &str) -> Option<BTreeMap<String, String>> {
-    let text = fs::read_to_string(host.at("run/udev/data").join(format!("c{dev}"))).ok()?;
+fn udev_props(root: &InputRoot, dev: &str) -> Option<BTreeMap<String, String>> {
+    let text = fs::read_to_string(root.at("run/udev/data").join(format!("c{dev}"))).ok()?;
     Some(
         text.lines()
             .filter_map(|l| l.strip_prefix("E:"))
@@ -148,9 +149,9 @@ fn event_number(name: &str) -> u64 {
     name.trim_start_matches("event").parse().unwrap_or(u64::MAX)
 }
 
-/// The host's evdev nodes, from sysfs and the udev database, in event order.
-pub fn devices(host: &Host) -> Vec<Device> {
-    let mut out: Vec<Device> = fs::read_dir(host.at("sys/class/input"))
+/// The Kiosk's evdev nodes, from sysfs and the udev database, in event order.
+pub fn devices(root: &InputRoot) -> Vec<Device> {
+    let mut out: Vec<Device> = fs::read_dir(root.at("sys/class/input"))
         .into_iter()
         .flatten()
         .flatten()
@@ -161,7 +162,7 @@ pub fn devices(host: &Host) -> Vec<Device> {
             }
             let dir = e.path();
             let dev = read_trimmed(&dir.join("dev"))?;
-            let props = udev_props(host, &dev);
+            let props = udev_props(root, &dev);
             Some(Device {
                 kind: classify(props.as_ref()),
                 name: read_trimmed(&dir.join("device/name")).unwrap_or_default(),
@@ -185,8 +186,8 @@ pub struct Compositor {
     pub started: Option<u64>,
 }
 
-fn boot_time(host: &Host) -> Option<u64> {
-    fs::read_to_string(host.at("proc/stat"))
+fn boot_time(root: &InputRoot) -> Option<u64> {
+    fs::read_to_string(root.at("proc/stat"))
         .ok()?
         .lines()
         .find_map(|l| l.strip_prefix("btime ")?.trim().parse().ok())
@@ -198,8 +199,8 @@ fn clock_ticks() -> u64 {
     if t > 0 { t as u64 } else { 100 }
 }
 
-fn process_start(host: &Host, pid: u32, btime: Option<u64>) -> Option<u64> {
-    let stat = fs::read_to_string(host.at("proc").join(pid.to_string()).join("stat")).ok()?;
+fn process_start(root: &InputRoot, pid: u32, btime: Option<u64>) -> Option<u64> {
+    let stat = fs::read_to_string(root.at("proc").join(pid.to_string()).join("stat")).ok()?;
     // Field 22 (starttime); fields after the parenthesised comm.
     let after = stat.rsplit_once(')')?.1;
     let ticks: u64 = after.split_whitespace().nth(19)?.parse().ok()?;
@@ -207,8 +208,8 @@ fn process_start(host: &Host, pid: u32, btime: Option<u64>) -> Option<u64> {
 }
 
 /// Find the Cage processes (`comm` is `cage`) and the input nodes they hold.
-pub fn compositor(host: &Host) -> Option<Compositor> {
-    let proc_dir = host.at("proc");
+pub fn compositor(root: &InputRoot) -> Option<Compositor> {
+    let proc_dir = root.at("proc");
     let mut pids: Vec<u32> = fs::read_dir(&proc_dir)
         .into_iter()
         .flatten()
@@ -240,10 +241,10 @@ pub fn compositor(host: &Host) -> Option<Compositor> {
             Err(_) => open = None,
         }
     }
-    let btime = boot_time(host);
+    let btime = boot_time(root);
     let started = pids
         .iter()
-        .filter_map(|p| process_start(host, *p, btime))
+        .filter_map(|p| process_start(root, *p, btime))
         .min();
     Some(Compositor {
         pids,
@@ -355,6 +356,9 @@ pub struct Applied {
     pub changed: bool,
     /// The running Cage session was restarted so libinput re-added devices.
     pub session_restarted: bool,
+    /// The Cage processes that were running when the rule file changed: they
+    /// added their devices under the old rules. Pass them to [`status`].
+    pub stale_pids: BTreeSet<u32>,
 }
 
 fn write_rules(path: &Path, text: &str) -> Result<()> {
@@ -379,10 +383,15 @@ fn write_rules(path: &Path, text: &str) -> Result<()> {
 /// udev re-evaluates the input devices and, if `restart` is set, a running
 /// Cage session is restarted (libinput reads the properties only when it adds
 /// a device). A file that already matches is left alone.
-pub async fn apply(host: &Host, c: &Value, kiosk_enabled: bool, restart: bool) -> Result<Applied> {
-    let devices = devices(host);
+pub async fn apply(
+    root: &InputRoot,
+    c: &Value,
+    kiosk_enabled: bool,
+    restart: bool,
+) -> Result<Applied> {
+    let devices = devices(root);
     let want = rules(c, &devices, kiosk_enabled);
-    let path = host.rules_path();
+    let path = root.rules_path();
     let have = fs::read_to_string(&path).ok();
     if have == want {
         return Ok(Applied::default());
@@ -393,6 +402,7 @@ pub async fn apply(host: &Host, c: &Value, kiosk_enabled: bool, restart: bool) -
             None => fs::remove_file(&path).with_context(|| format!("remove {}", path.display())),
         }
     };
+    let running = compositor(root).map(|c| c.pids).unwrap_or_default();
     put(&want)?;
     if let Err(e) = reload_udev().await {
         // Put the previous file back, so the next apply sees a difference and
@@ -407,10 +417,11 @@ pub async fn apply(host: &Host, c: &Value, kiosk_enabled: bool, restart: bool) -
     let mut applied = Applied {
         changed: true,
         session_restarted: false,
+        stale_pids: running.iter().copied().collect(),
     };
     // `try-restart` leaves a stopped session stopped; it picks up the rule
     // whenever it next starts.
-    if restart && compositor(host).is_some() {
+    if restart && !running.is_empty() {
         let service = c
             .pointer("/system/session_service")
             .and_then(Value::as_str)
@@ -520,11 +531,20 @@ fn modified(p: &Path) -> Option<u64> {
 
 /// The real Input Suppression and touch-mapping state, for the status and
 /// diagnostics.
-pub fn status(host: &Host, c: &Value, kiosk_enabled: bool) -> Value {
-    let devices = devices(host);
-    let comp = compositor(host);
+///
+/// `stale_pids` are Cage processes known to have started before the current
+/// rule file (from [`Applied::stale_pids`]); without that record, the rule
+/// file's time is compared with Cage's start time.
+pub fn status(
+    root: &InputRoot,
+    c: &Value,
+    kiosk_enabled: bool,
+    stale_pids: &BTreeSet<u32>,
+) -> Value {
+    let devices = devices(root);
+    let comp = compositor(root);
     let comp = comp.as_ref();
-    let rules_path = host.rules_path();
+    let rules_path = root.rules_path();
     let installed = fs::read_to_string(&rules_path).unwrap_or_default();
     let has = |section: &str| installed.lines().any(|l| l == section);
 
@@ -556,16 +576,23 @@ pub fn status(host: &Host, c: &Value, kiosk_enabled: bool) -> Value {
         .filter_map(|d| Some((d.event.as_str(), d.calibration_matrix()?)))
         .collect();
     let all_match = touchscreens.iter().all(|d| d.calibration_matrix() == want);
-    let rules_newer = match (modified(&rules_path), comp.and_then(|c| c.started)) {
-        (Some(m), Some(s)) => m > s,
-        _ => false,
-    };
+    // A Cage that was running when the rules changed loaded the old matrix.
+    // Without that record (the Agent restarted since), a rule file written
+    // more than a second after Cage started counts as newer; start times are
+    // only known to the second.
+    let stale = comp.map(|c| c.pids.iter().any(|p| stale_pids.contains(p))) == Some(true);
+    let rules_newer = stale
+        || match (modified(&rules_path), comp.and_then(|c| c.started)) {
+            (Some(m), Some(s)) => m > s + 1,
+            _ => false,
+        };
     let mapping_state = if touchscreens.is_empty() {
         if mapping_enabled { "no_devices" } else { "off" }
+    } else if want.is_none() {
+        // No matrix of ours is needed; one from hwdb is the device's own.
+        if mapping_enabled { "not_needed" } else { "off" }
     } else if !all_match {
         "not_applied"
-    } else if want.is_none() {
-        if mapping_enabled { "not_needed" } else { "off" }
     } else if comp.is_none() {
         "waiting_for_compositor"
     } else if rules_newer {

@@ -112,17 +112,29 @@ put back, the request fails with the error, and the session is not restarted.
 | Key | Default | What it does |
 |---|---|---|
 | `input.ignore_touch_mouse_emulation` | `true` | Ignores the mouse nodes that share a touchscreen's `phys` (the compatibility pointer some touchscreens expose next to their touch node, which keeps a cursor on screen). Real mice, touchpads and the touch node itself are not matched. The rule names the `phys` values found when it is written; a touchscreen plugged in later is covered at the next apply (for example the next Agent start). A `phys` with characters that are not a plain literal in a udev match (`*?[]\|"`, spaces) is not written and the device is reported as not suppressed. |
-| `input.disable_touchpad_in_kiosk` | `false` | Ignores every touchpad (`ID_INPUT_TOUCHPAD=1`) **while kiosk mode is enabled** (`/etc/kioskctl/kiosk.enabled`). Disabling kiosk mode removes the rule. udev properties apply to the whole host, so while the rule is in place no other libinput compositor on the machine gets the touchpad either. |
+| `input.disable_touchpad_in_kiosk` | `false` | Ignores every touchpad (`ID_INPUT_TOUCHPAD=1`) **while kiosk mode is enabled** (`/etc/kioskctl/kiosk.enabled`). Disabling kiosk mode removes the rule. udev properties apply to the whole Kiosk, so while the rule is in place no other libinput compositor on the machine gets the touchpad either. |
 | `input.rotate_touch_with_display` | `true` | Gives touchscreens the calibration matrix for `display.transform`: `90` → `0 -1 1 1 0 0`, `180` → `-1 0 1 0 -1 1`, `270` → `0 1 0 -1 0 1` (wlroots' own touch transform). `normal` needs no rule. Cage only maps touch to an output when wlroots knows the output's name, which its libinput backend never sets, so without this a rotated display gets unrotated touch. The rule replaces any calibration matrix from hwdb for that touchscreen. |
 
 All three must be `true` or `false`; anything else is rejected (`input.<key>
 must be true or false`) and nothing is saved. The Management UI's
 **Display & Input** form sends these keys with the display settings, and they
-are saved under `input`.
+are saved under `input`. The 0.6 UI saved them under `display`; a value found
+there is read as the input setting and moves to `input` at the next save.
+
+The uninstall scripts do not remove the rule file. To remove it by hand after
+an uninstall:
+
+```bash
+sudo rm /etc/udev/rules.d/99-kioskctl-input.rules
+sudo udevadm control --reload
+sudo udevadm trigger --action=change --subsystem-match=input
+```
+
+Then restart whatever compositor uses the devices.
 
 ### What the status reports
 
-`GET /api/status` reads the state back from the host on every request rather
+`GET /api/status` reads the state back from the Kiosk on every request rather
 than echoing the config:
 
 - `input_devices`: every `/dev/input/event*` node with its name, `phys`, udev
@@ -141,7 +153,7 @@ than echoing the config:
 
 | `state` | Meaning |
 |---|---|
-| `active` | Every candidate is ignored by udev **and** not open in the running Cage (touch mapping: every touchscreen has the matrix and Cage started after the rule was written). |
+| `active` | Every candidate is ignored by udev **and** not open in the running Cage. For touch mapping: every touchscreen has the matrix, and the running Cage was not already running when the Agent wrote the rule. If the Agent restarted since, it goes by start times instead: a rule file written more than a second after Cage started means `pending_restart`. |
 | `pending_restart` | udev has the property, but the running Cage opened the device before that. It applies when the session restarts. |
 | `not_applied` | The mode is on but udev does not have the property for every candidate (the rule did not take, or a `phys` could not be matched safely). |
 | `waiting_for_compositor` | udev has the property; Cage is not running. |
