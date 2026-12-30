@@ -1,0 +1,7 @@
+#!/bin/sh
+# Test stand-in for runuser (tests/input_suppression.rs): logs its arguments
+# and runs the command after "--" as the current user.
+printf '%s\n' "$(basename "$0") $*" >> "$(dirname "$0")/../calls.log"
+while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
+[ "$#" -gt 0 ] && shift
+exec "$@"

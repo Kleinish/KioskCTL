@@ -7,9 +7,12 @@ use axum::{
     routing::{get, post},
 };
 use clap::{Parser, Subcommand};
-use kioskctl::{VERSION, browser, config, doctor, hardware, plugin, state::AppState, system, tls};
+use kioskctl::{
+    VERSION, browser, config, doctor, hardware, input, plugin, state::AppState, system, tls,
+};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -36,6 +39,11 @@ struct Cli {
         hide = true
     )]
     tls_dir: PathBuf,
+    /// Root the Kiosk's input state is read from (`sys/class/input`,
+    /// `run/udev/data`, `proc`) and the managed udev rule file is written
+    /// under. Tests use a fixture tree.
+    #[arg(long, env = "KIOSKCTL_INPUT_ROOT", default_value = "/", hide = true)]
+    input_root: PathBuf,
     #[command(subcommand)]
     command: Option<Cmd>,
 }
@@ -61,7 +69,15 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let cfg = config::load(&cli.config)?;
     match cli.command.unwrap_or(Cmd::Serve) {
-        Cmd::Serve => serve(cfg, cli.config, &cli.tls_dir).await,
+        Cmd::Serve => {
+            serve(
+                cfg,
+                cli.config,
+                &cli.tls_dir,
+                input::InputRoot::new(&cli.input_root),
+            )
+            .await
+        }
         Cmd::CheckConfig => {
             println!("configuration is valid (schema {})", config::CONFIG_VERSION);
             Ok(())
@@ -85,10 +101,11 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Doctor => {
+            let root = input::InputRoot::new(&cli.input_root);
             println!(
                 "{}",
                 serde_json::to_string_pretty(
-                    &doctor::diagnostics(&cfg, &doctor::HostProbes::default()).await
+                    &diagnostics_payload(&cfg, &root, &Default::default()).await
                 )?
             );
             Ok(())
@@ -169,7 +186,12 @@ async fn restore_display_config(c: &Value) {
     }
 }
 
-async fn serve(cfg: Value, path: PathBuf, tls_dir: &Path) -> Result<()> {
+async fn serve(
+    cfg: Value,
+    path: PathBuf,
+    tls_dir: &Path,
+    input_root: input::InputRoot,
+) -> Result<()> {
     // Check the TLS pair before anything else: the Agent never serves the
     // Management API over plain HTTP to the LAN. A configured pair replaces
     // the generated one; if it is unusable the Agent stops rather than fall
@@ -192,7 +214,16 @@ async fn serve(cfg: Value, path: PathBuf, tls_dir: &Path) -> Result<()> {
         .and_then(Value::as_u64)
         .unwrap_or(2324);
     let bind = format!("{host}:{port}");
-    let state = AppState::new(cfg, path);
+    // Bring the input rule file in line with the config the Agent starts
+    // with (a hand edit, or a first start after an Upgrade).
+    let stale = match input::apply(&input_root, &cfg, system::kiosk_enabled(&cfg), true).await {
+        Ok(applied) => applied.stale_pids,
+        Err(e) => {
+            eprintln!("kioskctl: could not apply the input settings: {e:#}");
+            Default::default()
+        }
+    };
+    let state = AppState::new(cfg, path, input_root, stale);
     let plugin_dir = state
         .config
         .read()
@@ -526,9 +557,16 @@ async fn kiosk_enable(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Res
         return bad(e.into());
     }
     drop(c);
-    match restart_browser().await {
-        Ok(_) => Json(json!({"ok":true})).into_response(),
-        Err(e) => bad(e),
+    // The touchpad rule applies only while kiosk mode is enabled. The session
+    // is (re)started next, so libinput picks the rule up there. Kiosk mode is
+    // enabled either way; a failed input apply is reported after the start.
+    let input = apply_input(&s, false).await;
+    match (restart_browser().await, input) {
+        (Ok(_), Ok(_)) => Json(json!({"ok":true})).into_response(),
+        (Err(e), _) => bad(e),
+        (Ok(_), Err(e)) => bad(e.context(
+            "kiosk mode is enabled and the Browser started, but the input settings were not applied",
+        )),
     }
 }
 async fn kiosk_disable(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -538,9 +576,16 @@ async fn kiosk_disable(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Re
     }
     let _ = fs::remove_file(system::enabled_marker(&c));
     drop(c);
-    match system::command("systemctl", &["stop", "kioskctl-browser.service"]).await {
-        Ok(_) => Json(json!({"ok":true})).into_response(),
-        Err(e) => bad(e),
+    let input = apply_input(&s, false).await;
+    match (
+        system::command("systemctl", &["stop", "kioskctl-browser.service"]).await,
+        input,
+    ) {
+        (Ok(_), Ok(_)) => Json(json!({"ok":true})).into_response(),
+        (Err(e), _) => bad(e),
+        (Ok(_), Err(e)) => bad(e.context(
+            "kiosk mode is disabled and the Browser stopped, but the input settings were not applied",
+        )),
     }
 }
 async fn restart_browser() -> Result<()> {
@@ -556,13 +601,27 @@ async fn status(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Response 
     if !authorized(&headers, &c) {
         return deny();
     }
-    Json(status_payload(&c, s.started.elapsed().as_secs()).await).into_response()
+    Json(
+        status_payload(
+            &c,
+            s.started.elapsed().as_secs(),
+            &s.input_root,
+            &stale_pids(&s),
+        )
+        .await,
+    )
+    .into_response()
 }
 // Keep the v0.5 web client usable while the Rust implementations of the
 // browser/display providers are completed.  The UI consumes this flattened
 // status document, whereas the on-disk YAML intentionally remains grouped by
 // subsystem.  Never include secret values in this response.
-async fn status_payload(c: &Value, agent_uptime: u64) -> Value {
+async fn status_payload(
+    c: &Value,
+    agent_uptime: u64,
+    input_root: &input::InputRoot,
+    stale: &BTreeSet<u32>,
+) -> Value {
     let metrics = system::metrics();
     let audio = hardware::audio(c).await;
     let brightness = hardware::brightness().await;
@@ -584,6 +643,7 @@ async fn status_payload(c: &Value, agent_uptime: u64) -> Value {
         }
     }
     let distro = os_release();
+    let input = input::status(input_root, c, system::kiosk_enabled(c), stale);
     let configured_url = c.pointer("/browser/url").cloned().unwrap_or(json!(""));
     json!({
      "version":VERSION,"app":{"version":VERSION,"uptime_seconds":agent_uptime},
@@ -592,12 +652,12 @@ async fn status_payload(c: &Value, agent_uptime: u64) -> Value {
      "temperature_c":Value::Null,"temperature_sensor":Value::Null,
      "kiosk_enabled":system::kiosk_enabled(c),"browser_active":browser::available(c).await,"browser_provider":c.pointer("/browser/provider").cloned().unwrap_or(json!("auto")),"browser_executable":browser::executable(c).map(Value::String).unwrap_or(json!("unavailable")),
      "configured_url":configured_url,"current_url":browser::current_url(c).await,"browser_experience":{"zoom":c.pointer("/browser/zoom").cloned().unwrap_or(json!(1.0)),"color_scheme":c.pointer("/browser/color_scheme").cloned().unwrap_or(json!("auto")),"pages":c.pointer("/browser/pages").cloned().unwrap_or(json!([])),"touch_ui":c.pointer("/browser/touch_ui").cloned().unwrap_or(json!({}))},
-     "browser_prompts":c.pointer("/browser/prompts").cloned().unwrap_or(json!({})),"display_config":c.pointer("/display").cloned().unwrap_or(json!({})),"input_config":c.pointer("/input").cloned().unwrap_or(json!({})),"output_details":[],"input_devices":[],"wayland_display":Value::Null,
+     "browser_prompts":c.pointer("/browser/prompts").cloned().unwrap_or(json!({})),"display_config":c.pointer("/display").cloned().unwrap_or(json!({})),"input_config":c.pointer("/input").cloned().unwrap_or(json!({})),"output_details":[],"input_devices":input["input_devices"],"wayland_display":Value::Null,
      "volume":audio["volume"],"audio_provider":audio["provider"],"audio":audio,"brightness":brightness,
      "monitoring":c.pointer("/monitoring").cloned().unwrap_or(json!({})),
      "idle":with_fields(c.pointer("/idle").cloned().unwrap_or(json!({})),json!({"state":"active","idle_seconds":0,"monitored_devices":[]})),
      "screensaver":with_fields(c.pointer("/screensaver").cloned().unwrap_or(json!({})),json!({"active":false,"images":image_names(c.pointer("/screensaver/image_dir").and_then(Value::as_str).unwrap_or("/var/lib/kioskctl/screensaver"))})),
-     "mqtt":with_fields(c.pointer("/mqtt").cloned().unwrap_or(json!({})),json!({"connected":false,"password_set":mqtt_password,"client_id":Value::Null,"device_topic":Value::Null})),"plugins":plugins,"plugin_manifests":{},"touch_mapping":{"enabled":false,"touchscreens":[],"active_matrices":{}},"touch_pointer_suppression":{"enabled":false,"candidates":[]},"touchpad_suppression":{"enabled":false,"candidates":[]}
+     "mqtt":with_fields(c.pointer("/mqtt").cloned().unwrap_or(json!({})),json!({"connected":false,"password_set":mqtt_password,"client_id":Value::Null,"device_topic":Value::Null})),"plugins":plugins,"plugin_manifests":{},"touch_mapping":input["touch_mapping"],"touch_pointer_suppression":input["touch_pointer_suppression"],"touchpad_suppression":input["touchpad_suppression"],"input_suppression":input["input_suppression"]
     })
 }
 fn with_fields(mut base: Value, extra: Value) -> Value {
@@ -622,7 +682,30 @@ async fn diag(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if !authorized(&headers, &c) {
         return deny();
     }
-    Json(doctor::diagnostics(&c, &doctor::HostProbes::default()).await).into_response()
+    Json(diagnostics_payload(&c, &s.input_root, &stale_pids(&s)).await).into_response()
+}
+/// The Cage processes that predate the current input rule file. An apply in
+/// progress holds the lock; the status then falls back to start times rather
+/// than wait for it.
+fn stale_pids(s: &AppState) -> BTreeSet<u32> {
+    s.input_stale
+        .try_lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+/// The doctor's checks, with the input devices and touch mapping read from
+/// the Kiosk.
+async fn diagnostics_payload(
+    c: &Value,
+    input_root: &input::InputRoot,
+    stale: &BTreeSet<u32>,
+) -> Value {
+    let mut d = doctor::diagnostics(c, &doctor::HostProbes::default()).await;
+    let input = input::status(input_root, c, system::kiosk_enabled(c), stale);
+    for key in ["input_devices", "touch_mapping"] {
+        d[key] = input[key].clone();
+    }
+    d
 }
 async fn reboot(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let c = s.config.read().await;
@@ -745,27 +828,63 @@ async fn generic_post(
         _ => None,
     };
     if let Some(p) = pointer {
-        if let Some(target) = c.pointer_mut(p) {
+        // Change a copy: a rejected setting must not stay in the running
+        // config either.
+        let mut next = c.clone();
+        if let Some(target) = next.pointer_mut(p) {
             merge_object(target, body)
         }
-        if let Err(e) = config::save(&s.config_path, &c) {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"detail":e.to_string()})),
-            )
-                .into_response();
+        // The display form also carries the input settings; saving moves them
+        // to `input` (see `config::upgrade`), and the running config is the
+        // saved one.
+        match config::save(&s.config_path, &next) {
+            Ok(saved) => *c = saved,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"detail":e.to_string()})),
+                )
+                    .into_response();
+            }
         }
     }
     let snapshot = c.clone();
     drop(c);
     if path == "display/config" {
-        return match hardware::apply_display_config(&snapshot).await {
-            Ok(outputs) => Json(json!({"ok":true,"path":path,"applied":true,"outputs":outputs}))
-                .into_response(),
+        let display = hardware::apply_display_config(&snapshot).await;
+        // The touch matrix follows display.transform, and the input settings
+        // were saved either way, so apply them even if the display failed.
+        // A restart comes after wlr-randr: the new session restores the
+        // saved display configuration itself.
+        let input = apply_input(&s, true).await;
+        return match (display, input) {
+            (Ok(outputs), Ok(input)) => Json(json!({"ok":true,"path":path,"applied":true,"outputs":outputs,"session_restarted":input["session_restarted"],"input":input})).into_response(),
+            (Err(e), _) | (_, Err(e)) => bad(e),
+        };
+    }
+    if path == "input/config" {
+        return match apply_input(&s, true).await {
+            Ok(input) => Json(json!({"ok":true,"path":path,"session_restarted":input["session_restarted"],"input":input})).into_response(),
             Err(e) => bad(e),
         };
     }
     Json(json!({"ok":true,"path":path})).into_response()
+}
+/// Apply the input settings and report what was done, with the state read
+/// back from the Kiosk. One apply runs at a time, and each uses the config
+/// and kiosk mode as they are when it starts, so a later change always wins.
+async fn apply_input(s: &AppState, restart: bool) -> Result<Value> {
+    let mut stale = s.input_stale.lock().await;
+    let c = s.config.read().await.clone();
+    let kiosk = system::kiosk_enabled(&c);
+    let applied = input::apply(&s.input_root, &c, kiosk, restart).await?;
+    if applied.changed {
+        *stale = applied.stale_pids;
+    }
+    let mut out = input::status(&s.input_root, &c, kiosk, &stale);
+    out["rules_changed"] = json!(applied.changed);
+    out["session_restarted"] = json!(applied.session_restarted);
+    Ok(out)
 }
 async fn generic_delete(
     State(s): State<Arc<AppState>>,

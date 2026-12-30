@@ -319,11 +319,11 @@ async function refreshStatus() {
       const activeMatrices=Object.values(tm.active_matrices||{});
       const activeCount=tm.matrix?activeMatrices.filter(v=>v===tm.matrix).length:0;
       const activeText=touchCount&&tm.enabled?` • matrix active ${activeCount}/${touchCount}`:'';
-      $('touchInfo').textContent=`Touch mapping: ${tm.enabled?'follows display':'disabled'} • ${tm.transform||'normal'} • ${tm.matrix||'no matrix'} • ${touchCount} touchscreen${touchCount===1?'':'s'} detected${tm.rule_installed?' • rule installed':''}${activeText}`;
+      $('touchInfo').textContent=`Touch mapping: ${tm.enabled?'follows display':'disabled'} • ${tm.transform||'normal'} • ${tm.matrix||'no matrix'} • ${touchCount} touchscreen${touchCount===1?'':'s'} detected${tm.rule_installed?' • rule installed':''}${activeText}${tm.state?` • ${String(tm.state).replaceAll('_',' ')}`:''}`;
       const tp=s.touch_pointer_suppression||{}; const pc=(tp.candidates||[]).length;
-      $('touchPointerInfo').textContent=`Touch pointer suppression: ${tp.enabled?'enabled':'disabled'} • ${pc} compatibility mouse node${pc===1?'':'s'} detected${tp.rule_installed?' • rule installed':''}${pc?` • active ${tp.active_count||0}/${pc}`:''}`;
+      $('touchPointerInfo').textContent=`Touch pointer suppression: ${tp.enabled?'enabled':'disabled'} • ${pc} compatibility mouse node${pc===1?'':'s'} detected${tp.rule_installed?' • rule installed':''}${pc?` • active ${tp.active_count||0}/${pc}`:''}${tp.state?` • ${String(tp.state).replaceAll('_',' ')}`:''}`;
       const tps=s.touchpad_suppression||{}; const tc=(tps.candidates||[]).length;
-      $('touchpadInfo').textContent=`Touchpad suppression: ${tps.enabled?'enabled':'disabled'} • ${tc} touchpad node${tc===1?'':'s'} detected${tps.rule_installed?' • rule installed':''}${tc?` • active ${tps.active_count||0}/${tc}`:''}`;
+      $('touchpadInfo').textContent=`Touchpad suppression: ${tps.enabled?'enabled':(tps.configured?'on while kiosk mode is enabled':'disabled')} • ${tc} touchpad node${tc===1?'':'s'} detected${tps.rule_installed?' • rule installed':''}${tc?` • active ${tps.active_count||0}/${tc}`:''}${tps.state?` • ${String(tps.state).replaceAll('_',' ')}`:''}`;
     } catch(e) { console.error('hardware render', e); log(`UI hardware render: ${e.message}`); }
 
     try {

@@ -99,6 +99,27 @@ fn upgrade(mut raw: Value) -> Result<Value> {
                 .or_insert_with(|| json!({"certificate": "", "key": ""}));
         }
     }
+    // Any schema: the 0.6 Management UI saved the input settings under
+    // `display` (#14). They belong in `input`; a value under `display` can
+    // only come from a UI save, so it is the newer choice and wins.
+    if let Some(display) = raw.get_mut("display").and_then(Value::as_object_mut) {
+        let moved: Vec<(&str, Value)> = crate::input::KEYS
+            .iter()
+            .filter_map(|k| display.remove(*k).map(|v| (*k, v)))
+            .collect();
+        if !moved.is_empty() {
+            let input = raw
+                .as_object_mut()
+                .context("config root must be a mapping")?
+                .entry("input")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .context("input must be a mapping")?;
+            for (k, v) in moved {
+                input.insert(k.to_owned(), v);
+            }
+        }
+    }
     raw["version"] = json!(CONFIG_VERSION);
     Ok(raw)
 }
@@ -150,6 +171,13 @@ pub fn validate(c: &Value) -> Result<()> {
         .unwrap_or("");
     if !command.is_empty() && !Path::new(command).is_absolute() {
         bail!("launcher.command must be an absolute path, or empty to use Chromium")
+    }
+    for key in crate::input::KEYS {
+        if let Some(v) = c.pointer(&format!("/input/{key}")) {
+            if !v.is_boolean() {
+                bail!("input.{key} must be true or false")
+            }
+        }
     }
     operator_tls_pair(c)?;
     if !c
@@ -245,9 +273,11 @@ pub fn migrate_file(path: &Path) -> Result<FileMigration> {
 }
 
 /// Save the effective config: `c` migrated, merged over the defaults and
-/// validated.
-pub fn save(path: &Path, c: &Value) -> Result<()> {
-    write_atomic(path, &migrate(c.clone())?)
+/// validated. Returns what was saved.
+pub fn save(path: &Path, c: &Value) -> Result<Value> {
+    let effective = migrate(c.clone())?;
+    write_atomic(path, &effective)?;
+    Ok(effective)
 }
 
 fn write_atomic(path: &Path, valid: &Value) -> Result<()> {
@@ -354,6 +384,28 @@ mod tests {
                 .to_string();
             assert!(err.contains(says), "{tls}: {err}");
         }
+    }
+    #[test]
+    fn input_settings_the_0_6_ui_saved_under_display_move_to_input() {
+        let x = migrate(json!({
+            "version": 13,
+            "display": {"transform": "90", "ignore_touch_mouse_emulation": false, "disable_touchpad_in_kiosk": true},
+            "input": {"ignore_touch_mouse_emulation": true, "rotate_touch_with_display": false},
+        }))
+        .unwrap();
+        assert_eq!(x.pointer("/display/ignore_touch_mouse_emulation"), None);
+        assert_eq!(x.pointer("/display/disable_touchpad_in_kiosk"), None);
+        assert_eq!(x.pointer("/display/transform"), Some(&json!("90")));
+        assert_eq!(
+            x["input"],
+            json!({"ignore_touch_mouse_emulation": false, "disable_touchpad_in_kiosk": true, "rotate_touch_with_display": false})
+        );
+        assert!(
+            migrate(json!({"input": {"disable_touchpad_in_kiosk": "yes"}}))
+                .unwrap_err()
+                .to_string()
+                .contains("input.disable_touchpad_in_kiosk must be true or false")
+        );
     }
     #[test]
     fn rejects_relative_launcher() {

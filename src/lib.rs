@@ -1,6 +1,7 @@
 pub mod config;
 pub mod doctor;
 pub mod hardware;
+pub mod input;
 pub mod plugin;
 pub mod state;
 pub mod system;
