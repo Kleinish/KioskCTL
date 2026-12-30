@@ -37,8 +37,12 @@ stub="$PWD/tests/install-harness/stub.sh"
 for cmd in id getent install groupadd useradd groupmod usermod loginctl chown pacman Xwayland; do
   mounts+=(--ro-bind "$stub" "/bin/$cmd")
 done
-# The real openssl, recorded like the stubs, with an empty config so no host
-# file is read.
+# The real openssl, recorded like the stubs. It reads /openssl.cnf instead of
+# a host file: the [req] and [v3_ca] settings of upstream OpenSSL's default
+# openssl.cnf (which Arch ships as /etc/ssl/openssl.cnf, and Debian too),
+# which make the installer's `openssl req -x509` write a v3
+# certificate on a real Kiosk. With no config at all, OpenSSL before 3.2
+# writes a v1 certificate, which the Agent (rustls) refuses.
 mounts+=(--ro-bind "$(type -P openssl)" /helpers/openssl)
 printf '#!/bin/bash\nprintf "%%s\\n" "openssl $*" >> /calls\nexec /helpers/openssl "$@"\n' > "$work/openssl"
 # systemctl: the stub, plus the config schema at the moment the Agent is
@@ -46,7 +50,9 @@ printf '#!/bin/bash\nprintf "%%s\\n" "openssl $*" >> /calls\nexec /helpers/opens
 printf '%s\n' '#!/bin/bash' \
   'case " $* " in *" kioskctl-agent.service "*) printf "agent %s with %s\n" "$1" "$(sed -n "s/^version: //p" /etc/kioskctl/config.yaml)" >> /calls ;; esac' \
   'exec /helpers/systemctl "$@"' > "$work/systemctl"
-: > "$work/openssl.cnf"
+printf '%s\n' '[req]' 'distinguished_name = req_distinguished_name' 'x509_extensions = v3_ca' \
+  '[req_distinguished_name]' '[v3_ca]' 'subjectKeyIdentifier = hash' \
+  'authorityKeyIdentifier = keyid:always,issuer' 'basicConstraints = critical,CA:true' > "$work/openssl.cnf"
 chmod 0755 "$work/openssl" "$work/systemctl"
 mounts+=(--ro-bind "$work/openssl" /bin/openssl --ro-bind "$work/openssl.cnf" /openssl.cnf
   --ro-bind "$stub" /helpers/systemctl --ro-bind "$work/systemctl" /bin/systemctl)
