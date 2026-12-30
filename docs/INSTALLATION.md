@@ -326,8 +326,10 @@ be restored with it.
 
 ### Upgrading a plain-HTTP install to HTTPS
 
-KioskCTL 0.6.20 and earlier served the Management API and UI over plain HTTP,
-with config schema 12. This release serves them over HTTPS only (schema 13).
+Releases before the HTTPS-only Agent served the Management API and UI over
+plain HTTP. Their config is schema 12 (`version: 12`, and their
+`kioskctl check-config` prints `configuration is valid (schema 12)`). This
+release serves them over HTTPS only and uses schema 13.
 Upgrading such a Kiosk needs no new settings: the Agent keeps its
 `admin.host` and `admin.port`, and the Admin Token stays the same.
 
@@ -362,8 +364,9 @@ Upgrading such a Kiosk needs no new settings: the Agent keeps its
 
      The migrated file has `version: 13` and an empty `admin.tls`, so the
      generated pair is used. Every value you set is kept, and settings the
-     file leaves out stay out, so their defaults keep applying. Comments are
-     not kept, but the backup still has them. The file keeps its owner and
+     file leaves out stay out, so their defaults keep applying. Comments and
+     the key order are not kept (keys are written in alphabetical order, as
+     when the Management UI saves the config), but the backup still has them. The file keeps its owner and
      mode and is replaced atomically. The installer then prints the command
      that restores the backup, which a rollback needs (see below):
 
@@ -391,8 +394,8 @@ and the command exits non-zero.
 
 #### Rolling back to plain HTTP
 
-The 0.6.20 binary accepts schema 12 only. While the migrated config is in
-place, the rollback therefore stops before it changes anything:
+A plain-HTTP release's binary accepts schema 12 at most. While the migrated
+config is in place, the rollback therefore stops before it changes anything:
 
 ```text
 Error: the saved kioskctl rejects /etc/kioskctl/config.yaml. Restore the /etc/kioskctl/config.yaml.backup-<timestamp> that matches that release first, then rerun. Nothing was changed.
@@ -407,7 +410,7 @@ sudo cp -a /etc/kioskctl/config.yaml.backup-<timestamp> /etc/kioskctl/config.yam
 sudo scripts/rollback-0.6.sh /var/backups/kioskctl-before-https
 ```
 
-The rollback restores the 0.6.20 binary, web assets, session script and units,
+The rollback restores the saved release's binary, web assets, session script and units,
 then starts the Agent (and the Browser, if it was running). The Agent serves
 plain HTTP again, on the same port and with the same Admin Token. Settings you
 changed after the Upgrade are not in the backup. The TLS pair stays in
